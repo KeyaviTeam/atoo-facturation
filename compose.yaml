@@ -1,0 +1,29 @@
+# Base PostgreSQL locale du service Facturation, pour le développement.
+#
+#   docker compose up -d
+#
+# Port 5435 : le 5432 est souvent pris (PostgreSQL du poste, Spring),
+# 5433 et 5434 par les bases de Communication et Services du séjour.
+# Chaque service a SA base.
+#
+# Le mot de passe ci-dessous ne protège qu'une base jetable sur le poste du
+# développeur. En production, la chaîne de connexion vient d'une variable
+# d'environnement (ConnectionStrings__Billing), jamais d'un fichier.
+services:
+  postgres-billing:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: atoo_billing
+      POSTGRES_USER: atoo_billing
+      POSTGRES_PASSWORD: local-uniquement
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - billing-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atoo_billing -d atoo_billing"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  billing-data:

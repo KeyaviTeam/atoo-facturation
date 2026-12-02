@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Atoo.Billing.Api/Atoo.Billing.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Atoo.Billing.Tests/Atoo.Billing.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Atoo.Billing.DevTools/Atoo.Billing.DevTools.csproj" />
+  </Folder>
+</Solution>
