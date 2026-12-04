@@ -5,7 +5,7 @@ le séjour, ce qui est payé, ce qui reste) et, après le départ, **la facture*
 avec son PDF fabriqué par la facturation.
 
 Adresse : `/api/v1/billing`, avec le jeton Keycloak du voyageur (realm
-`client`, appli `atoo-mobile`). En local : `http://localhost:8085`.
+`client`, appli `atoo-mobile`). En local : `http://localhost:5082`.
 
 ## Le compte
 

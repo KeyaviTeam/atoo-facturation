@@ -16,7 +16,7 @@ plus bas).
 
 | Port | Préfixe public | Préfixe interne (bloqué par la passerelle) |
 | --- | --- | --- |
-| 8085 | `/api/v1/billing/**` | `/api/v1/internal/billing/**` |
+| 5082 | `/api/v1/billing/**` | `/api/v1/internal/billing/**` |
 
 ## Où en est chaque point
 
@@ -39,7 +39,7 @@ plus bas).
 ## Les six vérifications
 
 Passées le 4 décembre 2026 sur atoo-infra (branche `dev`), service lancé en
-local sur le port 8085.
+local (alors sur le port 8085 ; 5082 désormais, le port de la passerelle).
 
 | # | Vérification | Résultat |
 | --- | --- | --- |
@@ -123,8 +123,7 @@ paiement. Ce n'est pas fait ; à décider ensemble s'il le faut.
 
 **Infra et passerelle**
 
-- Router `/api/v1/billing/**` vers le port 8085, y compris
-  `/api/v1/billing/documents/{id}/pdf`.
+- Passerelle : déjà faite (`/api/v1/billing/**` vers le port 5082, PDF compris). La facturation s'est alignée sur ce port.
 - Dans `definitions.json`, une liaison `atoo.reservation` →
   `sejour.reservation-events` porte la clé `notification.commands`. Elle
   semble être une erreur de copie : à vérifier.

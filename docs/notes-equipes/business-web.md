@@ -7,7 +7,7 @@ et arrivent au compte tout seuls.
 
 Adresse : `/api/v1/billing`, avec le jeton Keycloak de l'employé (realm
 `business`, appli `atoo-business`) et l'hôtel choisi dans l'en-tête
-`X-Establishment-Id`. En local : `http://localhost:8085`. L'origine web doit
+`X-Establishment-Id`. En local : `http://localhost:5082`. L'origine web doit
 figurer dans `Atoo__Cors__AllowedOrigins`.
 
 ## Qui voit quoi

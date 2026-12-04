@@ -1,6 +1,6 @@
 # Contrat du service Facturation
 
-Préfixe de toutes les routes : `/api/v1/billing`. En local : `http://localhost:8085`.
+Préfixe de toutes les routes : `/api/v1/billing`. En local : `http://localhost:5082`.
 
 > **En cours de réalignement** sur l'architecture commune (étape 1). Déjà fait :
 > jetons Keycloak, en-tête `X-Establishment-Id` pour le personnel, routes

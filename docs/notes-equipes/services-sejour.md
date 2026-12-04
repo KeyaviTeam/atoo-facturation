@@ -22,7 +22,7 @@ Content-Type: application/json
   (`client_credentials`). Son seul droit ici est `charges` : il ne peut ni
   lire un compte ni rapporter un paiement.
 - La passerelle bloque `/api/v1/internal/**` : l'appel se fait sur le réseau
-  interne, directement vers le port 8085.
+  interne, directement vers le port 5082.
 
 ## Les règles
 

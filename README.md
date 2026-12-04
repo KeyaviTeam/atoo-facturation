@@ -60,7 +60,7 @@ Ce qu'il faut aux autres équipes : [docs/notes-equipes/](docs/notes-equipes/REA
 
 Le service se branche sur **l'infra commune** (dépôt `atoo-infra`, cloné à
 côté de celui-ci) : PostgreSQL (port 5433, base `billing`), Keycloak (8180),
-RabbitMQ. Il écoute sur **http://localhost:8085**.
+RabbitMQ. Il écoute sur **http://localhost:5082**.
 
 `tools/Atoo.Billing.DevTools` fait le lien. Il lit les mots de passe **de
 test** dans le `.env` d'atoo-infra, sans jamais les afficher ni les recopier
@@ -87,7 +87,7 @@ dotnet run --project tools/Atoo.Billing.DevTools -- droits gerant
 
 # Le service, qui lit aussi ses files RabbitMQ.
 dotnet run --project src/Atoo.Billing.Api
-# → http://localhost:8085/health/ready
+# → http://localhost:5082/health/ready
 ```
 
 Pour faire vivre un séjour sans les autres services, `publier` envoie leurs
