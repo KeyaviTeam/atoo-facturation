@@ -1,5 +1,4 @@
 using System.Globalization;
-using Atoo.Billing.Api.Stays;
 
 namespace Atoo.Billing.Api.Domain;
 
@@ -11,6 +10,22 @@ public enum FolioStatus
 {
     Open,
     Invoiced,
+}
+
+/// <summary>Où en est le séjour, d'après les messages d'Hébergement.</summary>
+public enum StayStatus
+{
+    /// <summary>Réservation confirmée, voyageur pas encore arrivé.</summary>
+    Confirmed,
+
+    /// <summary>Arrivée enregistrée par la réception.</summary>
+    CheckedIn,
+
+    /// <summary>Départ enregistré : le voyageur peut obtenir sa facture.</summary>
+    CheckedOut,
+
+    /// <summary>Annulée : il ne reste que les frais retenus et l'argent à rendre.</summary>
+    Cancelled,
 }
 
 /// <summary>
@@ -25,8 +40,8 @@ public enum FolioStatus
 /// <para>
 /// <b>Une seule écriture à la fois.</b> Chaque ajout de ligne augmente
 /// <see cref="Revision"/>, donc modifie la ligne du compte en base. Deux
-/// caissiers qui encaissent au même instant : la base refuse le second, qui
-/// est rejoué sur le reste dû à jour (voir <c>ConflictRetry</c>).
+/// écritures simultanées : la base refuse la seconde, qui est rejouée sur le
+/// compte à jour (voir <c>ConflictRetry</c>, ou la remise en file d'un message).
 /// </para>
 /// </remarks>
 public sealed class Folio
@@ -39,18 +54,38 @@ public sealed class Folio
 
     public Guid Id { get; private set; }
 
-    /// <summary>Référence de la réservation, en majuscules (une seule par compte).</summary>
+    /// <summary>Identifiant de la réservation chez Hébergement : c'est lui qui relie les messages.</summary>
+    public Guid ReservationId { get; private set; }
+
+    /// <summary>Référence lisible de la réservation, en majuscules.</summary>
     public string ReservationReference { get; private set; } = string.Empty;
 
     public Guid EstablishmentId { get; private set; }
-    public Guid GuestId { get; private set; }
+
+    /// <summary><c>null</c> : réservation prise sans compte voyageur ; seul l'hôtel voit ce compte.</summary>
+    public Guid? GuestId { get; private set; }
+
     public string GuestName { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// Coordonnées de la personne à contacter, reprises de la confirmation :
+    /// elles accompagnent l'annonce d'une facture pour que Notification
+    /// l'envoie. Jamais affichées par ce service.
+    /// </summary>
+    public string? GuestEmail { get; private set; }
+
+    public string? GuestPhone { get; private set; }
+
     public string? EstablishmentName { get; private set; }
     public DateOnly StayFrom { get; private set; }
     public DateOnly StayTo { get; private set; }
     public FolioStatus Status { get; private set; }
+    public StayStatus StayStatus { get; private set; }
+    public DateTimeOffset? CheckedInAt { get; private set; }
+    public DateTimeOffset? CheckedOutAt { get; private set; }
+    public DateTimeOffset? CancelledAt { get; private set; }
 
-    /// <summary>Prix du séjour déjà porté au compte : sert à n'ajouter que l'écart quand il change.</summary>
+    /// <summary>Prix du séjour porté au compte (frais retenus après une annulation).</summary>
     public long StayPrice { get; private set; }
 
     public DateTimeOffset CreatedAt { get; private set; }
@@ -72,97 +107,123 @@ public sealed class Folio
     /// <summary>Reste dû. Négatif : l'hôtel doit de l'argent au voyageur.</summary>
     public long BalanceDue => _entries.Sum(e => e.Amount);
 
-    /// <summary>Ouvre le compte d'un séjour, avec ses nuits au prix de Réservation.</summary>
-    public static Folio Open(StaySnapshot stay, DateTimeOffset now)
+    /// <summary>Départ enregistré : le voyageur peut obtenir sa facture lui-même.</summary>
+    public bool HasDeparted => StayStatus == StayStatus.CheckedOut;
+
+    /// <summary>Ouvre le compte d'une réservation confirmée, avec le prix du séjour.</summary>
+    public static Folio Open(ConfirmedStay stay, DateTimeOffset now)
     {
         var folio = new Folio
         {
             Id = Guid.CreateVersion7(now),
+            ReservationId = stay.ReservationId,
             ReservationReference = StayReference.Key(stay.Reference),
             EstablishmentId = stay.EstablishmentId,
             GuestId = stay.GuestId,
+            GuestName = stay.GuestName,
+            GuestEmail = BillingRules.ContactEmail(stay.GuestEmail),
+            GuestPhone = BillingRules.ContactPhone(stay.GuestPhone),
+            EstablishmentName = stay.EstablishmentName,
+            StayFrom = stay.StayFrom,
+            StayTo = stay.StayTo,
             Status = FolioStatus.Open,
+            StayStatus = StayStatus.Confirmed,
             CreatedAt = now,
         };
-        folio.SyncWith(stay, now);
+        if (stay.TotalAmount > 0)
+        {
+            folio.Add(EntryKind.Stay, stay.TotalAmount, $"Séjour du {Day(stay.StayFrom)} au {Day(stay.StayTo)}",
+                StaySource(stay.ReservationId), channel: null, method: null, externalReference: null, recordedBy: null, now);
+        }
+        folio.StayPrice = stay.TotalAmount;
         return folio;
     }
 
-    /// <summary>
-    /// Remet le compte à jour d'après Réservation : nom, dates, et prix. Un
-    /// prix qui change (prolongation, remise) ajoute une ligne d'ÉCART ; on
-    /// ne réécrit jamais la ligne d'origine. Compte facturé : le prix n'est
-    /// plus suivi (la facture est faite), il le sera de nouveau après un avoir.
-    /// </summary>
-    public void SyncWith(StaySnapshot stay, DateTimeOffset now)
+    /// <summary>Arrivée enregistrée. Sans effet sur un séjour annulé ou déjà parti.</summary>
+    public void CheckIn(DateTimeOffset at)
     {
-        GuestName = stay.GuestName;
-        EstablishmentName = stay.EstablishmentName;
-        StayFrom = stay.StayFrom;
-        StayTo = stay.StayTo;
-
-        var difference = stay.TotalAmount - StayPrice;
-        if (Status != FolioStatus.Open || difference == 0)
+        if (StayStatus == StayStatus.Confirmed)
         {
-            return;
+            StayStatus = StayStatus.CheckedIn;
+            CheckedInAt = at;
+            Revision++;
         }
+    }
 
-        var period = $"Séjour du {Day(stay.StayFrom)} au {Day(stay.StayTo)}";
-        Add(EntryKind.Stay, difference, StayPrice == 0 ? period : $"{period} : changement de prix",
-            sourceKey: null, channel: null, method: null, externalReference: null, recordedBy: null, now);
-        StayPrice = stay.TotalAmount;
+    /// <summary>Départ enregistré : le voyageur peut désormais obtenir sa facture.</summary>
+    public void CheckOut(DateTimeOffset at)
+    {
+        if (StayStatus is StayStatus.Confirmed or StayStatus.CheckedIn)
+        {
+            StayStatus = StayStatus.CheckedOut;
+            CheckedOutAt = at;
+            Revision++;
+        }
+    }
+
+    /// <summary>
+    /// Annulation : le prix du séjour devient ce que l'hôtel garde (frais
+    /// d'annulation), par une ligne d'écart ; la ligne d'origine reste. Le
+    /// remboursement, lui, arrivera par son propre message.
+    /// </summary>
+    /// <returns>Faux : déjà annulé, rien n'a changé.</returns>
+    public bool Cancel(CancelledStay cancellation, DateTimeOffset now)
+    {
+        if (StayStatus == StayStatus.Cancelled)
+        {
+            return false;
+        }
+        EnsureOpen();
+
+        var difference = cancellation.Retained - StayPrice;
+        if (difference != 0)
+        {
+            var label = cancellation.Retained > 0
+                ? $"Annulation : frais retenus ({Fcfa(cancellation.Retained)})"
+                : "Annulation sans frais";
+            Add(EntryKind.Stay, difference, label, CancellationSource(ReservationId),
+                channel: null, method: null, externalReference: null, recordedBy: null, now);
+        }
+        StayPrice = cancellation.Retained;
+        StayStatus = StayStatus.Cancelled;
+        CancelledAt = cancellation.CancelledAt;
+        Revision++;
+        return true;
     }
 
     /// <summary>Un service livré pendant le séjour, rapporté par le service Services du séjour.</summary>
     public FolioEntry AddServiceCharge(Guid sourceId, string? description, long? amount, DateTimeOffset now)
     {
         EnsureOpen();
+        if (StayStatus == StayStatus.Cancelled)
+        {
+            throw new RuleException(RuleCode.StayCancelled, "Ce séjour est annulé : aucun service ne peut y être ajouté.");
+        }
         return Add(EntryKind.Service, BillingRules.PositiveAmount(amount),
             BillingRules.Required(description, BillingRules.DescriptionMaxLength, RuleCode.InvalidRequest, "Libellé"),
             ServiceSource(sourceId), channel: null, method: null, externalReference: null, recordedBy: null, now);
     }
 
     /// <summary>
-    /// Un paiement en ligne reçu, rapporté par le service Paiement. Accepté
-    /// MÊME sur un compte facturé ou au-delà du reste dû : l'argent est déjà
+    /// Un paiement reçu, rapporté par le service Paiement. Accepté MÊME sur
+    /// un compte facturé ou annulé, ou au-delà du reste dû : l'argent est déjà
     /// arrivé, le compte doit dire la vérité. Le trop-perçu apparaît en reste
     /// dû négatif, que l'hôtel voit et règle.
     /// </summary>
-    public FolioEntry RecordOnlinePayment(Guid paymentId, string? provider, long? amount, DateTimeOffset now)
+    public FolioEntry RecordPayment(ReceivedPayment payment, DateTimeOffset now)
     {
-        var name = BillingRules.ParseProvider(provider);
-        return Add(EntryKind.Payment, -BillingRules.PositiveAmount(amount), $"Paiement en ligne ({name})",
-            PaymentSource(paymentId), PaymentChannel.Online, name, externalReference: null, recordedBy: null, now);
+        var label = payment.Channel == PaymentChannel.Online
+            ? $"Paiement en ligne ({payment.Provider ?? BillingRules.LabelOf(payment.Method)})"
+            : $"Encaissement à la réception ({BillingRules.LabelOf(payment.Method)})";
+        return Add(EntryKind.Payment, -payment.Amount, label, PaymentSource(payment.PaymentId), payment.Channel,
+            payment.Provider ?? BillingRules.CodeOf(payment.Method), payment.ProviderReference, recordedBy: null, now);
     }
 
     /// <summary>Un remboursement effectué par le service Paiement. Comme un paiement, il dit un fait.</summary>
-    public FolioEntry RecordRefund(Guid refundId, string? provider, long? amount, DateTimeOffset now)
-    {
-        var name = BillingRules.ParseProvider(provider);
-        return Add(EntryKind.Refund, BillingRules.PositiveAmount(amount), $"Remboursement ({name})",
-            RefundSource(refundId), PaymentChannel.Online, name, externalReference: null, recordedBy: null, now);
-    }
-
-    /// <summary>
-    /// Un encaissement à la réception. Jamais au-delà du reste dû : un zéro de
-    /// trop tapé à la caisse est refusé, pas transformé en dette de l'hôtel.
-    /// </summary>
-    public FolioEntry RecordCounterPayment(
-        Guid idempotencyKey, string? method, long? amount, string? externalReference, Guid employeeId, DateTimeOffset now)
-    {
-        var parsedMethod = BillingRules.ParseCounterMethod(method);
-        var value = BillingRules.PositiveAmount(amount);
-        var reference = BillingRules.Optional(externalReference, BillingRules.ExternalReferenceMaxLength, "Référence");
-        EnsureOpen();
-        if (value > BalanceDue)
-        {
-            throw new RuleException(RuleCode.AmountExceedsBalance,
-                $"Le reste dû est de {Fcfa(Math.Max(BalanceDue, 0))} : impossible d'encaisser {Fcfa(value)}.");
-        }
-
-        return Add(EntryKind.Payment, -value, $"Encaissement à la réception ({BillingRules.LabelOf(parsedMethod)})",
-            CounterSource(idempotencyKey), PaymentChannel.Counter, BillingRules.CodeOf(parsedMethod), reference, employeeId, now);
-    }
+    public FolioEntry RecordRefund(SentRefund refund, DateTimeOffset now) =>
+        Add(EntryKind.Refund, refund.Amount, $"Remboursement ({BillingRules.LabelOf(refund.Method)})",
+            RefundSource(refund.RefundId), PaymentChannel.Online, BillingRules.CodeOf(refund.Method),
+            externalReference: null, recordedBy: null, now);
 
     /// <summary>Porte au compte une correction que le responsable vient d'approuver.</summary>
     public FolioEntry ApplyAdjustment(AdjustmentRequest adjustment, DateTimeOffset now)
@@ -202,10 +263,11 @@ public sealed class Folio
     }
 
     // Origines des lignes, en un seul endroit : le format fait l'unicité en base.
+    public static string StaySource(Guid reservationId) => $"stay:{reservationId}";
+    public static string CancellationSource(Guid reservationId) => $"cancellation:{reservationId}";
     public static string ServiceSource(Guid id) => $"service:{id}";
     public static string PaymentSource(Guid id) => $"payment:{id}";
     public static string RefundSource(Guid id) => $"refund:{id}";
-    public static string CounterSource(Guid key) => $"counter:{key}";
     public static string AdjustmentSource(Guid id) => $"adjustment:{id}";
 
     /// <summary>« 25 000 FCFA » : comme l'affichent les applications.</summary>

@@ -8,7 +8,7 @@ namespace Atoo.Billing.Tests.Security;
 /// <summary>
 /// Chaque route, appelée par chaque type d'appelant. Ce test vérifie le
 /// BRANCHEMENT des politiques sur les routes ; ce que fait chaque politique
-/// est testé à part (<see cref="PolicyTests"/>, <see cref="ServiceKeyTests"/>).
+/// est testé à part (<see cref="PolicyTests"/>, <see cref="AuthenticationTests"/>).
 /// </summary>
 /// <remarks>
 /// Pour un appelant autorisé, on vérifie seulement qu'il n'est PAS refusé à
@@ -32,19 +32,13 @@ public sealed class RouteAccessTests(PostgresFixture database)
         ReservationService,
     }
 
-    private static readonly Caller[] People = [Caller.Guest, Caller.Receptionist, Caller.Manager, Caller.Housekeeping, Caller.AtooAgent];
-    private static readonly Caller[] Services = [Caller.PaymentService, Caller.StayServicesService, Caller.ReservationService];
-
     /// <summary>Une route, et qui a le droit d'y entrer.</summary>
-    private sealed record Route(string Name, HttpMethod Method, string Path, Caller[] Allowed)
-    {
-        /// <summary>Route interne : seule une clé de service peut s'y authentifier.</summary>
-        public bool IsInternal => Path.Contains("/internal/", StringComparison.Ordinal);
-    }
+    private sealed record Route(string Name, HttpMethod Method, string Path, Caller[] Allowed);
 
     private static readonly string Ref = "ACCES-" + Guid.NewGuid().ToString("N")[..8];
     private static readonly string Id = Guid.NewGuid().ToString();
     private const string P = BillingScenario.Prefix;
+    private const string I = BillingScenario.InternalPrefix;
 
     private static readonly Caller[] GuestOnly = [Caller.Guest];
     private static readonly Caller[] Collectors = [Caller.Receptionist, Caller.Manager];
@@ -56,7 +50,6 @@ public sealed class RouteAccessTests(PostgresFixture database)
         new("client facture (lire)", HttpMethod.Get, $"{P}/client/stays/{Ref}/invoice", GuestOnly),
         new("client facture (émettre)", HttpMethod.Post, $"{P}/client/stays/{Ref}/invoice", GuestOnly),
         new("hôtel folio", HttpMethod.Get, $"{P}/hotel/stays/{Ref}/folio", Collectors),
-        new("hôtel caisse", HttpMethod.Post, $"{P}/hotel/stays/{Ref}/payments", Collectors),
         new("hôtel corrections (lire)", HttpMethod.Get, $"{P}/hotel/stays/{Ref}/adjustments", Collectors),
         new("hôtel corrections (demander)", HttpMethod.Post, $"{P}/hotel/stays/{Ref}/adjustments", Collectors),
         new("hôtel facture (émettre)", HttpMethod.Post, $"{P}/hotel/stays/{Ref}/invoice", Collectors),
@@ -65,10 +58,8 @@ public sealed class RouteAccessTests(PostgresFixture database)
         new("gérant corrections en attente", HttpMethod.Get, $"{P}/hotel/adjustments", Managers),
         new("gérant décision", HttpMethod.Post, $"{P}/hotel/adjustments/{Id}/decision", Managers),
         new("gérant avoir", HttpMethod.Post, $"{P}/hotel/invoices/{Id}/credit-note", Managers),
-        new("interne paiement", HttpMethod.Post, $"{P}/internal/stays/{Ref}/payments", [Caller.PaymentService]),
-        new("interne remboursement", HttpMethod.Post, $"{P}/internal/stays/{Ref}/refunds", [Caller.PaymentService]),
-        new("interne service", HttpMethod.Post, $"{P}/internal/stays/{Ref}/charges", [Caller.StayServicesService]),
-        new("interne reste dû", HttpMethod.Get, $"{P}/internal/stays/{Ref}/balance", [Caller.ReservationService]),
+        new("interne service", HttpMethod.Post, $"{I}/stays/{Ref}/charges", [Caller.StayServicesService]),
+        new("interne reste dû", HttpMethod.Get, $"{I}/stays/{Ref}/balance", [Caller.ReservationService]),
     ];
 
     public static TheoryData<string> RouteNames => new(Routes.Select(r => r.Name));
@@ -87,7 +78,6 @@ public sealed class RouteAccessTests(PostgresFixture database)
             if (route.Method == HttpMethod.Post)
             {
                 request.Content = JsonContent.Create(new { });
-                request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
             }
 
             var status = (await client.SendAsync(request)).StatusCode;
@@ -99,26 +89,20 @@ public sealed class RouteAccessTests(PostgresFixture database)
             }
             else
             {
-                Assert.True(status == Refusal(route, caller),
-                    $"{route.Name} : {caller} devrait être refusé ({(int)Refusal(route, caller)}), reçu {(int)status}.");
+                Assert.True(status == Refusal(caller),
+                    $"{route.Name} : {caller} devrait être refusé ({(int)Refusal(caller)}), reçu {(int)status}.");
             }
         }
     }
 
     /// <summary>
-    /// 401 : l'appelant n'est pas reconnu POUR CETTE ROUTE (sans rien, une
-    /// personne sur une route interne, un service sur une route de personne).
-    /// 403 : reconnu, mais sans le droit.
+    /// 401 : l'appelant n'est pas reconnu par ce service (sans jeton ; agent
+    /// ATOO : le back-office n'a rien à faire ici ; paiement-service : il
+    /// parle à la facturation par messages, plus par HTTP).
+    /// 403 : reconnu, mais sans le droit pour cette route.
     /// </summary>
-    private static HttpStatusCode Refusal(Route route, Caller caller)
-    {
-        if (caller == Caller.Anonymous)
-        {
-            return HttpStatusCode.Unauthorized;
-        }
-        var recognised = route.IsInternal ? Services.Contains(caller) : People.Contains(caller);
-        return recognised ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized;
-    }
+    private static HttpStatusCode Refusal(Caller caller) =>
+        caller is Caller.Anonymous or Caller.AtooAgent or Caller.PaymentService ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
 
     private static HttpClient ClientOf(BillingApi api, Caller caller) => caller switch
     {
@@ -127,10 +111,10 @@ public sealed class RouteAccessTests(PostgresFixture database)
         Caller.Receptionist => api.ClientFor(TestTokens.Employee()),
         Caller.Manager => api.ClientFor(TestTokens.Manager()),
         Caller.Housekeeping => api.ClientFor(TestTokens.Employee(permissions: ["stay.requests", "calls.answer"])),
-        Caller.AtooAgent => api.ClientFor(TestTokens.Backoffice(["support.conversations", "billing.collect", "billing.adjust"])),
-        Caller.PaymentService => api.ServiceClient(TestServiceKeys.Payment),
-        Caller.StayServicesService => api.ServiceClient(TestServiceKeys.StayServices),
-        Caller.ReservationService => api.ServiceClient(TestServiceKeys.Reservation),
+        Caller.AtooAgent => api.ClientFor(TestTokens.AtooAgent()),
+        Caller.PaymentService => api.ServiceClient(TestTokens.Service("paiement-service")),
+        Caller.StayServicesService => api.ServiceClient(TestTokens.Service("sejour-service")),
+        Caller.ReservationService => api.ServiceClient(TestTokens.Service("hebergement-service")),
         _ => throw new ArgumentOutOfRangeException(nameof(caller)),
     };
 }

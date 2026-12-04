@@ -9,11 +9,11 @@ namespace Atoo.Billing.Api.Operations;
 /// de laisser chaque requête échouer.
 /// </summary>
 /// <remarks>
-/// Volontairement limité à la base. Le service Réservation n'en
-/// fait pas partie : s'il tombe, ce service reste utile (lister et
-/// encaisser sur un compte déjà ouvert) et le dit par un code clair
-/// (<c>RESERVATION_SERVICE_UNAVAILABLE</c>). Le retirer du trafic pour une
-/// panne qui n'est pas la sienne aggraverait la situation.
+/// Volontairement limité à la base. RabbitMQ n'en fait pas partie : s'il
+/// tombe, les messages attendent dans leurs files et seront traités au
+/// retour, pendant que les applications continuent de lire les comptes.
+/// Retirer le service du trafic pour une panne qui n'est pas la sienne
+/// aggraverait la situation.
 /// </remarks>
 public sealed class ReadinessCheck(BillingDbContext db) : IHealthCheck
 {

@@ -14,9 +14,10 @@ public sealed class AdjustmentAndInvoiceTests
 
     private static Folio PaidFolio()
     {
-        var folio = Folio.Open(TestStays.Stay(price: 100_000), Now);
-        folio.RecordOnlinePayment(Guid.NewGuid(), "WAVE", 30_000, Now);
-        folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 70_000, null, Receptionist, Now);
+        var stay = TestStays.Stay(price: 100_000);
+        var folio = Folio.Open(stay, Now);
+        folio.RecordPayment(TestStays.Online(stay, 30_000), Now);
+        folio.RecordPayment(TestStays.AtCounter(stay, 70_000), Now);
         return folio;
     }
 
@@ -88,10 +89,20 @@ public sealed class AdjustmentAndInvoiceTests
         Assert.Equal([1, 2, 3], invoice.Lines.Select(l => l.Position));
         Assert.Equal([100_000, -30_000, -70_000], invoice.Lines.Select(l => l.Amount));
         Assert.Equal(FolioStatus.Invoiced, folio.Status);
+    }
 
-        // Le compte change ensuite (nouveau nom) : la facture, non.
-        folio.SyncWith(TestStays.Stay(guestName: "Awa Koné"), Now);
-        Assert.Equal("Awa Traoré", invoice.GuestName);
+    [Fact]
+    public void Une_reservation_sans_compte_voyageur_se_facture_aussi()
+    {
+        // Réservation prise par téléphone ou à la réception : pas de clientSubject.
+        var stay = TestStays.Stay(withoutAccount: true);
+        var folio = Folio.Open(stay, Now);
+        folio.RecordPayment(TestStays.AtCounter(stay, 100_000), Now);
+
+        var invoice = Invoice.Issue(folio, 7, payerName: null, payerTaxId: null, Receptionist, Now);
+
+        Assert.Null(invoice.GuestId);
+        Assert.Equal("Awa Traoré", invoice.PayerName);
     }
 
     [Fact]

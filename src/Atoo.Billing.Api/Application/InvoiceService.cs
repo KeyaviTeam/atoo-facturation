@@ -1,8 +1,8 @@
 using Atoo.Billing.Api.Domain;
 using Atoo.Billing.Api.Endpoints;
+using Atoo.Billing.Api.Messaging;
 using Atoo.Billing.Api.Operations;
 using Atoo.Billing.Api.Persistence;
-using Atoo.Billing.Api.Stays;
 using Microsoft.EntityFrameworkCore;
 
 namespace Atoo.Billing.Api.Application;
@@ -11,11 +11,19 @@ namespace Atoo.Billing.Api.Application;
 /// <param name="Created">Faux : le séjour était déjà facturé, c'est la facture existante.</param>
 public sealed record IssuedInvoice(Invoice Invoice, bool Created);
 
+/// <summary>Un document à télécharger : la facture, ou l'avoir qui l'annule.</summary>
+public sealed record BillingDocument(Invoice Invoice, bool IsCreditNote);
+
 /// <summary>
 /// Factures et avoirs. Les numéros se suivent sans trou, par hôtel : un
 /// numéro est réservé dans la même transaction que le document, donc une
 /// émission qui échoue ne consomme rien.
 /// </summary>
+/// <remarks>
+/// Chaque document émis est annoncé par <c>invoice.generated</c>. Le message
+/// est écrit dans l'outbox DANS la transaction du document : si l'une des
+/// deux écritures échoue, aucune n'a lieu.
+/// </remarks>
 public sealed class InvoiceService(
     BillingDbContext db,
     FolioLoader folios,
@@ -26,8 +34,7 @@ public sealed class InvoiceService(
     public const int HotelListLimit = 500;
 
     /// <summary>
-    /// La facture valable du voyageur pour ce séjour, ou <c>null</c>. Lue dans
-    /// nos seules données : marche même si Réservation est en panne.
+    /// La facture valable du voyageur pour ce séjour, ou <c>null</c>.
     /// </summary>
     public async Task<InvoiceView?> GetForGuestAsync(Guid guestId, string reference, CancellationToken ct)
     {
@@ -41,12 +48,14 @@ public sealed class InvoiceService(
     /// Le voyageur obtient lui-même sa facture, une fois parti et tout réglé.
     /// Sans attendre la réception : le compte est juste, la facture aussi.
     /// </summary>
-    public Task<IssuedInvoice> IssueForGuestAsync(Guid guestId, string reference, InvoiceBody body, CancellationToken ct) =>
-        IssueAsync(reference, Requester.Guest(guestId), issuedBy: null, body, mustHaveDeparted: true, ct);
+    /// <param name="correlationId">Identifiant de trace de la requête, recopié dans le message annonçant la facture.</param>
+    public Task<IssuedInvoice> IssueForGuestAsync(Guid guestId, string reference, InvoiceBody body, string correlationId, CancellationToken ct) =>
+        IssueAsync(reference, Requester.Guest(guestId), issuedBy: null, body, mustHaveDeparted: true, correlationId, ct);
 
     /// <summary>La réception émet la facture, au départ ou dès que tout est réglé.</summary>
-    public Task<IssuedInvoice> IssueForHotelAsync(Guid hotelId, Guid employeeId, string reference, InvoiceBody body, CancellationToken ct) =>
-        IssueAsync(reference, Requester.Hotel(hotelId), employeeId, body, mustHaveDeparted: false, ct);
+    public Task<IssuedInvoice> IssueForHotelAsync(
+        Guid hotelId, Guid employeeId, string reference, InvoiceBody body, string correlationId, CancellationToken ct) =>
+        IssueAsync(reference, Requester.Hotel(hotelId), employeeId, body, mustHaveDeparted: false, correlationId, ct);
 
     public async Task<IReadOnlyList<InvoiceSummaryView>> ListForHotelAsync(Guid hotelId, CancellationToken ct) =>
         await db.Invoices.AsNoTracking()
@@ -67,7 +76,8 @@ public sealed class InvoiceService(
     /// L'avoir : il annule la facture (qui reste consultable), porte son
     /// propre numéro, et rouvre le compte pour qu'on le corrige.
     /// </summary>
-    public Task<InvoiceView> IssueCreditNoteAsync(Guid hotelId, Guid employeeId, Guid invoiceId, CreditNoteBody body, CancellationToken ct)
+    public Task<InvoiceView> IssueCreditNoteAsync(
+        Guid hotelId, Guid employeeId, Guid invoiceId, CreditNoteBody body, string correlationId, CancellationToken ct)
     {
         BillingRules.Required(body.Reason, BillingRules.ReasonMaxLength, RuleCode.ReasonRequired, "Motif de l'avoir");
 
@@ -85,7 +95,9 @@ public sealed class InvoiceService(
             }
 
             var number = await NextNumberAsync(hotelId, DocumentSequence.CreditNoteKind, ct);
-            invoice.CancelWithCreditNote(folio, number, body.Reason, employeeId, clock.GetUtcNow());
+            var now = clock.GetUtcNow();
+            invoice.CancelWithCreditNote(folio, number, body.Reason, employeeId, now);
+            db.Outbox.Add(InvoiceEvents.CreditNoteIssued(invoice, folio, correlationId, now));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             metrics.CreditNoteIssued();
@@ -94,17 +106,15 @@ public sealed class InvoiceService(
     }
 
     private Task<IssuedInvoice> IssueAsync(
-        string reference, Requester requester, Guid? issuedBy, InvoiceBody body, bool mustHaveDeparted, CancellationToken ct)
+        string reference, Requester requester, Guid? issuedBy, InvoiceBody body, bool mustHaveDeparted, string correlationId,
+        CancellationToken ct)
     {
         BillingRules.Optional(body.PayerName, BillingRules.PayerNameMaxLength, "Nom du payeur");
         BillingRules.Optional(body.PayerTaxId, BillingRules.PayerTaxIdMaxLength, "Identifiant fiscal du payeur");
 
         return ConflictRetry.RunAsync(db, async () =>
         {
-            // Le prix doit être celui de Réservation à cet instant : pas de
-            // facture sur un prix peut-être périmé.
-            var loaded = await folios.LoadAsync(reference, requester, requireCurrentStay: true, ct);
-            var folio = loaded.Folio;
+            var folio = await folios.LoadAsync(reference, requester, ct);
 
             if (folio.Status == FolioStatus.Invoiced)
             {
@@ -114,7 +124,7 @@ public sealed class InvoiceService(
                 return new IssuedInvoice(current, Created: false);
             }
 
-            if (mustHaveDeparted && !loaded.Stay!.HasDeparted)
+            if (mustHaveDeparted && !folio.HasDeparted)
             {
                 throw new RuleException(RuleCode.StayNotDeparted,
                     "La facture sera disponible après votre départ. La réception peut vous la remettre avant.");
@@ -122,13 +132,33 @@ public sealed class InvoiceService(
 
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var number = await NextNumberAsync(folio.EstablishmentId, DocumentSequence.InvoiceKind, ct);
-            var invoice = Invoice.Issue(folio, number, body.PayerName, body.PayerTaxId, issuedBy, clock.GetUtcNow());
+            var now = clock.GetUtcNow();
+            var invoice = Invoice.Issue(folio, number, body.PayerName, body.PayerTaxId, issuedBy, now);
             db.Invoices.Add(invoice);
+            db.Outbox.Add(InvoiceEvents.InvoiceIssued(invoice, folio, correlationId, now));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             metrics.InvoiceIssued();
             return new IssuedInvoice(invoice, Created: true);
         });
+    }
+
+    /// <summary>
+    /// Une facture ou un avoir, par l'identifiant donné dans
+    /// <c>invoice.generated</c>. Le voyageur ne voit que les siens ; l'hôtel,
+    /// que ceux de son établissement. Sinon : « introuvable ».
+    /// </summary>
+    public async Task<BillingDocument> GetDocumentAsync(Guid documentId, Requester requester, CancellationToken ct)
+    {
+        var invoice = await db.Invoices.AsNoTracking()
+            .SingleOrDefaultAsync(i => i.Id == documentId || i.CreditNoteId == documentId, ct);
+        if (invoice is null
+            || (requester.GuestId is { } guest && invoice.GuestId != guest)
+            || (requester.HotelId is { } hotel && invoice.EstablishmentId != hotel))
+        {
+            throw InvoiceNotFound();
+        }
+        return new BillingDocument(invoice, IsCreditNote: invoice.CreditNoteId == documentId);
     }
 
     /// <summary>

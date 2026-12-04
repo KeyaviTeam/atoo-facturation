@@ -49,6 +49,44 @@ public sealed class HttpHardeningTests(BillingApiFactory factory) : IClassFixtur
     }
 
     [Fact]
+    public async Task Atoo_Business_peut_envoyer_l_hotel_choisi_depuis_le_navigateur()
+    {
+        // Sans X-Establishment-Id autorisé, aucune route du personnel ne
+        // répondrait à l'appli web : le navigateur bloquerait la requête.
+        var response = await Preflight(BillingApiFactory.AllowedOrigin, "authorization,x-establishment-id,x-trace-id");
+
+        var allowed = string.Join(",", response.Headers.GetValues("Access-Control-Allow-Headers")).ToLowerInvariant();
+        Assert.Contains("x-establishment-id", allowed, StringComparison.Ordinal);
+        Assert.Contains("x-trace-id", allowed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Un_en_tete_non_prevu_n_est_pas_autorise_depuis_le_navigateur()
+    {
+        var response = await Preflight(BillingApiFactory.AllowedOrigin, "authorization,idempotency-key");
+
+        // ASP.NET renvoie la liste des en-têtes permis : le navigateur
+        // bloque la requête car « idempotency-key » n'y figure pas.
+        var allowed = response.Headers.TryGetValues("Access-Control-Allow-Headers", out var values)
+            ? string.Join(",", values).ToLowerInvariant()
+            : "";
+        Assert.DoesNotContain("idempotency-key", allowed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task L_appli_web_peut_lire_l_identifiant_de_trace()
+    {
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Origin", BillingApiFactory.AllowedOrigin);
+
+        var response = await client.GetAsync("/api/v1/billing/session");
+
+        var exposed = string.Join(",", response.Headers.GetValues("Access-Control-Expose-Headers"));
+        Assert.Contains("X-Trace-Id", exposed, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Retry-After", exposed, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Une_origine_web_inconnue_est_refusee()
     {
         var response = await Preflight("https://site-malveillant.example");
@@ -62,20 +100,20 @@ public sealed class HttpHardeningTests(BillingApiFactory factory) : IClassFixtur
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestTokens.Client());
 
-        // Route inexistante : la réponse doit être un « problem+json »
-        // générique, lisible par n'importe quel langage.
+        // Route inexistante : le corps d'erreur commun, sans rien d'interne.
         var response = await client.GetAsync("/api/v1/billing/inexistant");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("NOT_FOUND", await response.ProblemCodeAsync());
     }
 
-    private async Task<HttpResponseMessage> Preflight(string origin)
+    private async Task<HttpResponseMessage> Preflight(string origin, string headers = "authorization")
     {
         using var request = new HttpRequestMessage(HttpMethod.Options, "/api/v1/billing/session");
         request.Headers.Add("Origin", origin);
         request.Headers.Add("Access-Control-Request-Method", "GET");
-        request.Headers.Add("Access-Control-Request-Headers", "authorization");
+        request.Headers.Add("Access-Control-Request-Headers", headers);
         return await factory.CreateClient().SendAsync(request);
     }
 }

@@ -1,12 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Atoo.Billing.Api.Application;
-using Atoo.Billing.Api.Stays;
-using Microsoft.Extensions.Options;
+using Atoo.Billing.Api.Messaging;
 
 namespace Atoo.Billing.Api.Common;
 
-/// <summary>Branchement du service : réservations, traitements, erreurs, horloge.</summary>
+/// <summary>Branchement du service : messages, traitements, erreurs, horloge.</summary>
 public static class SharedSetup
 {
     /// <summary>
@@ -17,34 +16,30 @@ public static class SharedSetup
 
     public static IServiceCollection AddBilling(this IServiceCollection services, IConfiguration configuration)
     {
-        // Comme pour la base et le JWT : une configuration incomplète
-        // empêche le démarrage, au lieu d'un échec au premier encaissement.
-        services.AddOptions<ReservationServiceOptions>()
-            .Bind(configuration.GetSection(ReservationServiceOptions.SectionName))
-            .Validate(o => Uri.TryCreate(o.BaseUrl, UriKind.Absolute, out var url) && url.Scheme is "https" or "http",
-                "ReservationService:BaseUrl doit être une adresse http(s) absolue.")
-            .Validate(o => o.StayPath.Contains("{reference}", StringComparison.Ordinal),
-                "ReservationService:StayPath doit contenir {reference}.")
-            .Validate(o => o.ServiceKey.Length >= ReservationServiceOptions.MinimumServiceKeyLength,
-                $"ReservationService:ServiceKey est absente ou fait moins de {ReservationServiceOptions.MinimumServiceKeyLength} caractères.")
-            .Validate(o => o.DepartedStatuses.Length > 0, "ReservationService:DepartedStatuses est vide : aucun voyageur n'obtiendrait sa facture.")
-            .Validate(o => o.TimeoutSeconds is >= 1 and <= 30, "ReservationService:TimeoutSeconds doit être entre 1 et 30.")
+        // Comme pour la base et Keycloak : une configuration incomplète
+        // empêche le démarrage, au lieu d'un échec au premier message.
+        services.AddOptions<RabbitMqOptions>()
+            .Bind(configuration.GetSection(RabbitMqOptions.SectionName))
+            .Validate(o => o.IsValid(),
+                "RabbitMq : Host, VirtualHost, UserName et Password requis (mot de passe par l'environnement), "
+                + "Prefetch entre 10 et 50, et seulement des files billing.*.")
             .ValidateOnStart();
-
-        services.AddHttpClient<IStayDirectory, HttpStayDirectory>((provider, http) =>
-        {
-            var options = provider.GetRequiredService<IOptions<ReservationServiceOptions>>().Value;
-            http.BaseAddress = new Uri(options.BaseUrl);
-            http.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
-        });
+        services.AddHostedService<RabbitMqConsumer>();
+        services.AddScoped<MessageProcessor>();
+        // Envoi des messages de l'outbox (factures et avoirs émis).
+        services.AddHostedService<OutboxPublisher>();
+        services.AddScoped<OutboxDispatcher>();
+        services.AddScoped<StayEventsService>();
 
         services.AddScoped<FolioLoader>();
         services.AddScoped<FolioService>();
         services.AddScoped<AdjustmentService>();
         services.AddScoped<InvoiceService>();
+        services.AddScoped<StaffAccessService>();
+        services.AddHttpContextAccessor();
 
         services.AddSingleton(TimeProvider.System);
-        services.AddExceptionHandler<RuleProblemHandler>();
+        services.AddExceptionHandler<ApiExceptionHandler>();
         services.ConfigureHttpJsonOptions(json => json.SerializerOptions.Converters.Add(EnumsAsText()));
         return services;
     }

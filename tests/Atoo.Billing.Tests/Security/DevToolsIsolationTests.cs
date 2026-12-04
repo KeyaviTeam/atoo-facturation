@@ -1,8 +1,9 @@
 namespace Atoo.Billing.Tests.Security;
 
 /// <summary>
-/// Les outils de développement (faux service Réservation, jetons de test)
-/// savent fabriquer des jetons : ils ne doivent JAMAIS arriver en production.
+/// Les outils de développement (jetons de test, messages de test) lisent
+/// les mots de passe de test d'atoo-infra : ils ne doivent JAMAIS arriver en
+/// production.
 /// Ces tests échouent si quelqu'un les y fait entrer par mégarde.
 /// </summary>
 public sealed class DevToolsIsolationTests
@@ -29,13 +30,25 @@ public sealed class DevToolsIsolationTests
     }
 
     [Fact]
-    public void Le_faux_service_Reservation_n_est_pas_dans_la_configuration_du_service()
+    public void Aucun_mot_de_passe_n_est_ecrit_dans_la_configuration_du_service()
     {
-        // Seul le profil de lancement local « sans-spring » le désigne ; aucun
-        // fichier de configuration (donc aucune image) ne pointe vers lui.
+        // Les mots de passe viennent de l'environnement (ou des secrets
+        // locaux en développement), jamais d'un fichier copié dans l'image.
         foreach (var file in Directory.GetFiles(Path.Combine(Root, "src", "Atoo.Billing.Api"), "appsettings*.json"))
         {
-            Assert.DoesNotContain(":8091", File.ReadAllText(file), StringComparison.Ordinal);
+            using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+            var root = json.RootElement;
+            if (root.TryGetProperty("RabbitMq", out var rabbit) && rabbit.TryGetProperty("Password", out var password))
+            {
+                Assert.Equal("", password.GetString());
+            }
+            if (root.TryGetProperty("ConnectionStrings", out var connections))
+            {
+                foreach (var connection in connections.EnumerateObject())
+                {
+                    Assert.DoesNotContain("Password", connection.Value.GetString() ?? "", StringComparison.OrdinalIgnoreCase);
+                }
+            }
         }
     }
 

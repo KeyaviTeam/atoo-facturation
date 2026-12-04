@@ -4,9 +4,9 @@ Microservice C# (.NET 10) qui tient **le compte de chaque séjour** : ce que le
 séjour coûte, ce qui a été payé, ce qui reste dû. Il émet les **factures** et
 les **avoirs** de l'hôtel.
 
-- **Un compte (folio) par réservation.** Il s'ouvre tout seul la première fois
-  qu'on le consulte, au prix du séjour lu chez Réservation. Chaque mouvement
-  est une ligne :
+- **Un compte (folio) par réservation.** Il s'ouvre à la réception du message
+  `reservation.confirmed`, au prix de la réservation. Chaque mouvement est une
+  ligne :
   - `STAY` : le séjour ;
   - `SERVICE` : un service livré ;
   - `PAYMENT` : un paiement ;
@@ -21,14 +21,19 @@ les **avoirs** de l'hôtel.
   est émise, puis ne bouge plus. Elle est numérotée **par hôtel, sans trou**
   (`F-000001`, `F-000002`…). Une facture erronée est annulée par un **avoir**
   (`AV-000001`), qui rouvre le compte.
-- **Pas de calcul de taxes** pour l'instant. Le **PDF** est fabriqué par
-  l'application à partir de la facture figée : ce service ne dessine rien.
+- **Pas de calcul de taxes** pour l'instant. Le **PDF** des factures et avoirs
+  est fabriqué ici (QuestPDF), à chaque demande, à partir de la facture figée.
+  Licence QuestPDF « Community » : gratuite tant qu'Atoo réalise moins d'1 M$
+  de chiffre d'affaires annuel ; à revoir au-delà.
+- Chaque facture et chaque avoir est **annoncé** par `invoice.generated`
+  (outbox) : Notification l'envoie au client, Hébergement l'affiche.
 - **Ce service ne touche pas l'argent.**
-  - Le service **Paiement** encaisse en ligne et rapporte ici chaque paiement
-    et chaque remboursement.
-  - La réception note ici ce qu'elle encaisse au comptoir.
+  - **Paiement** annonce chaque paiement et chaque remboursement par message.
+  - **Hébergement** annonce confirmation, arrivée, départ et annulation par
+    message, et lit ici le reste dû.
+  - La réception encaisse au comptoir via **Paiement**, qui l'annonce aussi
+    par message (`payment.succeeded`, canal `COUNTER`).
   - **Services du séjour** rapporte ici les services livrés.
-  - **Réservation** lit ici le reste dû.
 
 Contrat complet : [docs/contrat-facturation.md](docs/contrat-facturation.md).
 Ce qu'il faut aux autres équipes : [docs/notes-equipes/](docs/notes-equipes/README.md).
@@ -37,124 +42,160 @@ Ce qu'il faut aux autres équipes : [docs/notes-equipes/](docs/notes-equipes/REA
 
 | Partie | État |
 | --- | --- |
-| Compte du séjour : lecture (voyageur, hôtel), synchronisation du prix avec Réservation | fait, testé |
-| Encaissement au comptoir (espèces, carte, mobile money, virement), sans double compte | fait, testé |
-| Paiements, remboursements et services rapportés par les autres services | fait, testé |
+| Compte du séjour : lecture (voyageur, hôtel), ouvert et suivi par messages | fait, testé |
+| Encaissements au comptoir reçus de Paiement (plus de caisse ici) | fait, testé |
+| Paiements et remboursements par messages ; services livrés par route interne | fait, testé |
+| Annulation : frais retenus facturables, plus de services | fait, testé |
+| Messages RabbitMQ reçus : une seule fois, dans le désordre, file d'erreur | fait, testé, vérifié contre atoo-infra |
 | Corrections demandées par la réception, approuvées par un gérant | fait, testé |
 | Factures numérotées sans trou, avoirs, réouverture du compte | fait, testé |
 | Sondes, limite de requêtes, métriques | fait, testé |
-| Point d'accès interne chez Réservation (`/api/v1/internal/reservations/{reference}`) | **en attente** de l'équipe Réservation |
+| Identité Keycloak (voyageur, personnel, services), droits du personnel par hôtel | fait, testé, vérifié contre atoo-infra |
+| Corps d'erreur commun, identifiant de trace `X-Trace-Id` | fait, testé |
+| Factures et avoirs annoncés (`invoice.generated`, outbox) et servis en PDF | fait, testé |
+| `establishmentId` dans `payment.succeeded` et `payment.refunded` | **demandé** à l'équipe Paiement |
 | Taxes (TVA, taxe de séjour) | **plus tard**, à définir avec les hôtels |
 
 ## Lancer en local
 
+Le service se branche sur **l'infra commune** (dépôt `atoo-infra`, cloné à
+côté de celui-ci) : PostgreSQL (port 5433, base `billing`), Keycloak (8180),
+RabbitMQ. Il écoute sur **http://localhost:8085**.
+
+`tools/Atoo.Billing.DevTools` fait le lien. Il lit les mots de passe **de
+test** dans le `.env` d'atoo-infra, sans jamais les afficher ni les recopier
+dans ce dépôt. C'est un **outil de développement uniquement** : le service ne
+le référence pas et il n'est pas copié dans l'image Docker (des tests le
+vérifient).
+
 ```powershell
-# Base locale (PostgreSQL 17 dans Docker, port 5435).
+# L'infra commune (dans le dépôt atoo-infra).
 docker compose up -d
 
-# Créer ou mettre à jour les tables.
+# Une fois, puis à chaque changement du .env d'atoo-infra : la connexion
+# à la base (compte billing_app) et le mot de passe RabbitMQ (compte billing)
+# dans les secrets locaux du service.
+dotnet run --project tools/Atoo.Billing.DevTools -- secrets
+
+# Créer ou mettre à jour les tables (compte billing_flyway, le seul qui peut).
 dotnet tool restore
-dotnet ef database update --project src/Atoo.Billing.Api --connection "Host=localhost;Port=5435;Database=atoo_billing;Username=atoo_billing;Password=local-uniquement"
+dotnet run --project tools/Atoo.Billing.DevTools -- migrer
 
-# Une seule fois : les secrets de développement (jamais affichés).
-dotnet run --project tools/Atoo.Billing.DevTools -- secrets
+# Les droits des employés de test dans l'hôtel de démonstration (voir plus bas).
+dotnet run --project tools/Atoo.Billing.DevTools -- droits receptionniste
+dotnet run --project tools/Atoo.Billing.DevTools -- droits gerant
 
+# Le service, qui lit aussi ses files RabbitMQ.
 dotnet run --project src/Atoo.Billing.Api
-# → http://localhost:5082/health/live
+# → http://localhost:8085/health/ready
 ```
 
-Ce service a **son propre** coffre de secrets locaux. Pour le brancher sur le
-backend Spring local, remplacez le secret JWT par celui de Spring :
+Pour faire vivre un séjour sans les autres services, `publier` envoie leurs
+messages dans le RabbitMQ local, avec le compte et l'exchange de leur vrai
+producteur (donc par le vrai routage d'atoo-infra) :
 
 ```powershell
-dotnet user-secrets set "Atoo:Jwt:Secret" "<le JWT_SECRET de Spring>" --project src/Atoo.Billing.Api
+# Acompte Wave reçu AVANT la confirmation : il attend, invisible.
+dotnet run --project tools/Atoo.Billing.DevTools -- publier paiement DEMO-1 30000
+# Séjour de client.test (deux nuits dès aujourd'hui) : ouvre le compte.
+dotnet run --project tools/Atoo.Billing.DevTools -- publier confirmation DEMO-1 100000
+dotnet run --project tools/Atoo.Billing.DevTools -- publier arrivee DEMO-1
+# Départ : client.test peut émettre sa facture.
+dotnet run --project tools/Atoo.Billing.DevTools -- publier depart DEMO-1
+# Ou bien : annulation (30 000 payés, 20 000 rendus) puis le remboursement.
+dotnet run --project tools/Atoo.Billing.DevTools -- publier annulation DEMO-1 30000 20000
+dotnet run --project tools/Atoo.Billing.DevTools -- publier remboursement DEMO-1 20000
 ```
 
-## Tester en local sans Spring
-
-`tools/Atoo.Billing.DevTools` joue le rôle des services Auth, Réservation,
-Paiement et Services du séjour sur le poste du développeur. C'est un **outil de
-développement uniquement** : le service ne le référence pas et il n'est pas
-copié dans l'image Docker (des tests le vérifient).
-
-```powershell
-# Une seule fois : secret JWT, clé vers Réservation, clés des services appelants.
-dotnet run --project tools/Atoo.Billing.DevTools -- secrets
-
-# Terminal 1 : le faux service Réservation (127.0.0.1:8091 seulement).
-dotnet run --project tools/Atoo.Billing.DevTools -- reservation
-
-# Terminal 2 : le service, branché sur ce faux service Réservation.
-dotnet run --project src/Atoo.Billing.Api --launch-profile sans-spring
-
-# Terminal 3 : le scénario complet, étape par étape (rejouable).
-dotnet run --project tools/Atoo.Billing.DevTools -- demo
-```
-
-Chaque démo crée un séjour neuf (`DEMO-RUN-…`) et y déroule ceci :
-
-1. le compte s'ouvre ;
-2. Paiement rapporte un acompte Wave, puis le renvoie par erreur : il n'est
-   compté qu'une fois ;
-3. Services du séjour rapporte un dîner ;
-4. une faute de frappe à la caisse est refusée ;
-5. la réception demande une remise et la gérante l'approuve ;
-6. le solde est encaissé en espèces une seule fois, malgré un renvoi ;
-7. le voyageur, pas encore parti, ne peut pas s'émettre la facture ;
-8. la réception émet la facture `F-000001` ;
-9. la gérante émet l'avoir `AV-000001`, puis la facture `F-000002` est émise ;
-10. le cloisonnement est contrôlé.
-
-Pour obtenir un jeton valable 8 h (Postman, Bruno, une appli en cours) :
+Pour un vrai jeton du Keycloak local (Postman, Bruno, une appli en cours ; il
+expire en 15 minutes) :
 
 ```powershell
 dotnet run --project tools/Atoo.Billing.DevTools -- jeton receptionniste
 ```
 
-| Rôle | Qui | Peut |
+| Rôle | Compte Keycloak | Peut |
 | --- | --- | --- |
-| `voyageur` | Awa Traoré | `DEMO-SEJOUR` (arrivée, 150 000), `DEMO-PARTI` (partie, 80 000) |
-| `voyageur2` | Jean Kouadio | `DEMO-AUTRE` |
-| `receptionniste` | Koffi | voir les comptes, encaisser, demander une correction, facturer (`billing.collect`) |
-| `gerant` | Mme Bamba (propriétaire) | tout, y compris approuver et émettre un avoir |
-| `menage` | service d'étage | **rien ici** (pas de permission de facturation) |
-| `agent` | support ATOO | **rien ici** |
+| `voyageur` | `client.test` (realm `client`, appli `atoo-mobile`) | ses séjours créés par `publier confirmation` |
+| `receptionniste` | `reception.test` (realm `business`, appli `atoo-business`) | `billing.collect` : voir les comptes, demander une correction, facturer |
+| `gerant` | `gerant.test` | propriétaire : tout, y compris approuver et émettre un avoir |
+| `agent` | `admin.test` (appli `atoo-backoffice`) | **rien ici** |
+| `paiement` | compte de service `paiement-service` | **rien ici** (il passe par messages) |
+| `sejour` | compte de service `sejour-service` | rapporter les services livrés |
+| `hebergement` | compte de service `hebergement-service` | lire le reste dû |
 
-Les identifiants (hôtel, personnes) sont les mêmes que dans les outils de
-Communication et de Services du séjour.
+Un employé n'a de droits que ceux que la facturation connaît pour lui. En
+production, ils arrivent par le message `staff.access.updated` ; en local,
+`droits <rôle>` les écrit, et `droits <rôle> -r` les retire. Les appels du
+personnel portent l'en-tête `X-Establishment-Id` avec l'hôtel de
+démonstration, `6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b` (le même que dans les
+outils de Communication et de Services du séjour).
+
+Une même référence désigne toujours la même réservation : on peut enchaîner
+les commandes ci-dessus. Prendre une nouvelle référence pour repartir d'un
+compte vierge.
 
 ## Exploitation
 
 - **Sondes.** Ce sont les seules routes sans jeton.
   - `/health/live` : le processus répond (aucune dépendance vérifiée).
   - `/health/ready` : la base répond ; 503 sinon.
-- **Limite de requêtes.** Au-delà, la réponse est 429 `TOO_MANY_REQUESTS` avec
+- **Limite de requêtes.** Au-delà, la réponse est 429 `API_RATE_LIMIT_EXCEEDED` avec
   `Retry-After`.
-  - Par compte vérifié : 120 par minute, avec une rafale de 60.
+  - Par personne vérifiée : 120 par minute, avec une rafale de 60.
+  - Par service appelant (son client Keycloak) : 600 par minute.
   - Par adresse IP sans jeton valide : 30 par minute.
-  - Routes internes : 600 par minute et par machine appelante.
+- **Erreurs.** Toutes ont le corps commun d'Atoo (`code`, `message`,
+  `traceId`…), le même que l'ancien backend : voir le contrat, « Codes
+  d'erreur ». Une erreur interne ne renvoie jamais de détail technique.
+- **Trace.** L'en-tête `X-Trace-Id` est repris s'il est sûr (sinon un
+  identifiant neuf est créé), renvoyé dans chaque réponse et écrit dans chaque
+  ligne de journal de la requête. Pour retrouver une erreur signalée, chercher
+  son `traceId` dans les journaux.
 - **Métriques** (OpenTelemetry). Elles ne sont exportées que si
   `OTEL_EXPORTER_OTLP_ENDPOINT` est défini, et aucune ne contient d'identifiant
   de personne. S'y ajoutent celles d'ASP.NET Core.
   - `atoo.billing.entries.recorded` (par type de ligne) ;
   - `atoo.billing.invoices.issued` ;
   - `atoo.billing.credit_notes.issued` ;
-  - `atoo.reservation_service.failures` ;
-  - `atoo.billing.service_key.rejected`.
-- **Routes internes.** `/api/v1/billing/internal/**` ne doit **jamais** être
-  exposé par le reverse proxy public : seuls les autres services, sur le
-  réseau interne, l'appellent. La clé de service protège déjà ces routes ; le
-  proxy est une seconde barrière.
+  - `atoo.billing.messages` (par type et résultat : `processed`, `duplicate`,
+    `ignored`, `rejected`, `retried`) ;
+  - `atoo.billing.messages.published` (par type et résultat : `published`,
+    `failed`) ;
+  - `atoo.billing.tokens.rejected`.
+- **Messages en attente d'envoi.** Un message qui ne part pas (RabbitMQ
+  arrêté, aucune file liée) reste dans `outbox_events` avec son motif
+  (`last_error`) et est réessayé après 2 s, 4 s, 8 s… jusqu'à 5 minutes.
+  Pour voir ce qui attend :
+  `SELECT type, attempts, last_error, created_at FROM outbox_events WHERE published_at IS NULL;`
+- **Routes internes.** `/api/v1/internal/**` n'est **jamais** publié par la
+  passerelle : seuls les autres services, sur le réseau interne, l'appellent.
+  Le jeton de compte de service protège déjà ces routes ; la passerelle est une
+  seconde barrière.
 
 ## Base de données
 
-Le service a cinq tables, à lui seul :
+Le service a sa base, `billing`, sur le PostgreSQL commun, avec deux comptes :
+
+- `billing_flyway` est propriétaire des tables : il sert **uniquement** aux
+  migrations ;
+- `billing_app` est le compte du service : il lit et écrit, mais ne peut ni
+  créer ni supprimer une table. Une injection SQL ne pourrait donc pas changer
+  le schéma.
+
+Les tables :
 
 - `folio` ;
 - `folio_entry` ;
 - `adjustment_request` ;
 - `invoice` et `invoice_line` ;
-- `document_sequence`.
+- `document_sequence` ;
+- `staff_access` : la copie locale des droits du personnel ;
+- `early_movement` : paiements et remboursements arrivés avant la
+  confirmation de leur réservation (salle d'attente, vidée à la confirmation) ;
+- `processed_messages` : les messages déjà traités ;
+- `outbox_events` : les messages à publier, écrits avec le document qu'ils
+  annoncent ; gardés une semaine après leur envoi.
 
 Aucune clé étrangère ne pointe vers une autre base : hôtels, voyageurs,
 employés et réservations sont désignés par leurs identifiants publics.
@@ -165,14 +206,16 @@ La base garantit elle-même :
   remboursement est positif ; un séjour ou une correction n'est jamais nul.
   Les montants sont plafonnés.
 - **Jamais deux fois le même mouvement.** La « clé d'origine » est unique :
-  `payment:{id}`, `service:{id}`, `counter:{clé d'idempotence}`…
+  `payment:{id}`, `refund:{id}`, `service:{id}`…
 - **Une seule facture en cours par compte**, et des numéros uniques par hôtel.
 - **Aucune écriture sur une version périmée.** Elle repose sur la colonne
-  `xmin` et sur le numéro de révision du compte. Deux caisses qui encaissent au
+  `xmin` et sur le numéro de révision du compte. Deux paiements écrits au
   même instant ne s'écrasent pas : la seconde est rejouée sur le compte à jour.
 - **Une numérotation sans trou.** Le compteur de `document_sequence` avance
   dans la même transaction que la facture. Si l'émission échoue, le numéro
   n'est pas consommé.
+- **Des droits jamais remontés dans le temps.** Une mise à jour de
+  `staff_access` n'est appliquée que si sa révision est plus récente.
 
 Pour ajouter une migration :
 
@@ -189,91 +232,109 @@ dotnet test
 ```
 
 Docker doit tourner : les tests de bout en bout démarrent un vrai PostgreSQL 17
-(Testcontainers). Ils couvrent :
+et un vrai RabbitMQ 4.1 (Testcontainers). Les jetons de test ont exactement le contenu de ceux du
+Keycloak local (relevé sur de vrais jetons), signés avec une clé de test. Ils
+couvrent :
 
 - les règles du compte, des corrections et des factures ;
 - le cloisonnement (voyageur, hôtel, ATOO, services) ;
 - chaque route, appelée par chaque type de porteur ;
-- les encaissements et émissions simultanés ;
+- les droits du personnel : en-tête d'hôtel, permission, propriétaire,
+  retrait immédiat, révisions en retard ;
+- les paiements et émissions simultanés ;
 - les renvois (idempotence) ;
-- la panne de Réservation ;
-- les réponses piégées de Réservation ;
-- les clés de service et les jetons piégés (signature, algorithme,
-  expiration, type).
+- les messages : doublons, ordre d'arrivée, traitements simultanés,
+  contradictions, contenus piégés, et le câblage RabbitMQ (confirmation, file
+  d'erreur, nouvel essai) ;
+- les messages publiés : contenu du contrat, un seul par document, envoi
+  réel sur `atoo.billing`, message sans destinataire gardé pour plus tard ;
+- le PDF : qui peut le lire, facture, avoir, facture de plusieurs pages ;
+- les jetons piégés : signature, algorithme (`none`, HS256 avec la clé
+  publique), expiration, type, realm, appli, rôle, compte de service.
+
+**Vérifier avec l'infra commune.** Les tests ne parlent pas au vrai Keycloak.
+Après un changement de l'identité, lancer le service comme plus haut et
+appeler `/api/v1/billing/session` avec un jeton de chaque rôle (`jeton …`) :
+la réponse dit pour qui le service vous prend (`kind`, `subject`, `service`).
 
 ## Configuration
 
 | Clé (variable d'environnement) | Rôle |
 | --- | --- |
-| `ConnectionStrings__Billing` | Base PostgreSQL. Obligatoire. |
-| `Atoo__Jwt__Secret` | Secret HS256 partagé avec Spring, 32 octets minimum. Obligatoire, jamais dans un fichier. |
-| `Atoo__Jwt__Issuer` | Émetteur attendu (`atoo-backend`). |
-| `Atoo__Jwt__BackofficeMfaRequired` | Exiger le second facteur des agents ATOO, comme Spring. |
+| `ConnectionStrings__Billing` | Base PostgreSQL, compte `billing_app`. Obligatoire, jamais dans un fichier. |
+| `Atoo__Keycloak__BusinessIssuer` | Adresse du realm du personnel et des services (`…/realms/business`), sans `/` final. Obligatoire. |
+| `Atoo__Keycloak__ClientIssuer` | Adresse du realm des voyageurs (`…/realms/client`). Obligatoire, différente de la précédente. |
+| `Atoo__Keycloak__RequireHttpsMetadata` | `true` (défaut) : realms en HTTPS seulement, sinon le service refuse de démarrer. `false` en local uniquement. |
+| `Atoo__Keycloak__StaffApplications__0` | Appli du personnel acceptée (`atoo-business`). |
+| `Atoo__Keycloak__GuestApplications__0` | Appli des voyageurs acceptée (`atoo-mobile`). |
+| `Atoo__Keycloak__Services__<client>__0` | Droit d'un service appelant : `charges` ou `read`. Par défaut : `sejour-service` → `charges`, `hebergement-service` → `read`. |
 | `Atoo__Cors__AllowedOrigins__0` | Origine web autorisée (Atoo Business). Liste vide : aucun navigateur. |
-| `Atoo__InternalCallers__Callers__0__Name` | Nom d'un service appelant (`payment`, `stay-services`, `reservation`). |
-| `Atoo__InternalCallers__Callers__0__KeySha256` | **Empreinte** SHA-256 (hexadécimal) de sa clé, jamais la clé elle-même. |
-| `Atoo__InternalCallers__Callers__0__Scopes__0` | Ce qu'il peut faire : `payments`, `charges` ou `read`. |
-| `ReservationService__BaseUrl` | Adresse interne du service Réservation. Obligatoire. |
-| `ReservationService__StayPath` | Chemin de lecture d'une réservation (`{reference}`). |
-| `ReservationService__ServiceKey` | Clé présentée à Réservation, 32 caractères minimum. Obligatoire, secret. |
-| `ReservationService__DepartedStatuses__0` | Statut « départ enregistré » (défaut `CHECKED_OUT`). |
-| `ReservationService__TimeoutSeconds` | Délai d'attente, de 1 à 30 s (défaut 5). |
+| `RabbitMq__Host`, `RabbitMq__Port` (5672), `RabbitMq__VirtualHost` | Le RabbitMQ commun. Obligatoires. |
+| `RabbitMq__UserName` (`billing`), `RabbitMq__Password` | Compte du service. Mot de passe obligatoire, secret, jamais dans un fichier. |
+| `RabbitMq__Prefetch` | Messages en cours par file, de 10 à 50 (défaut 20). |
+| `RabbitMq__Enabled` | `false` : aucune file lue (tests seulement). |
 | `Atoo__RateLimit__PermitsPerMinute`, `__Burst`, `__AnonymousPermitsPerMinute`, `__InternalPermitsPerMinute` | Limite de requêtes. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Collecteur de métriques. Absent : rien n'est exporté. |
 
-Une configuration incomplète empêche le démarrage. Le message est
-clair et ne contient jamais la valeur d'un secret.
-
-Pour calculer l'empreinte d'une clé (PowerShell), sans qu'elle soit écrite
-dans l'historique :
-
-```powershell
-$cle = Read-Host -AsSecureString "Clé du service"
-$texte = [Runtime.InteropServices.Marshal]::PtrToStringUni([Runtime.InteropServices.Marshal]::SecureStringToBSTR($cle))
-[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($texte))).ToLower()
-```
+Une configuration incomplète ou incohérente empêche le démarrage. Le message
+est clair et ne contient jamais la valeur d'un secret.
 
 ## Sécurité
 
-**Les jetons des personnes.** Ce service suit les mêmes règles que les
-services Communication et Services du séjour, alignées sur
-`JwtService.parseAny` de Spring :
+**Les jetons.** Ils sont émis par Keycloak et vérifiés avec les clés publiques
+du realm (lues à son adresse, puis gardées en cache) :
 
-- HS256 uniquement ;
-- émetteur vérifié ;
+- RS256 uniquement (ni `none`, ni HMAC) ;
+- émetteur vérifié : chaque realm a sa vérification ;
 - expiration obligatoire, avec 30 s de tolérance ;
-- jeton d'accès seulement ;
-- `principalType` connu ;
-- `sub` au format UUID.
+- jeton d'accès seulement (`typ` = `Bearer`), jamais d'identité ni de
+  rafraîchissement ;
+- `sub` au format UUID ;
+- l'appli qui a demandé le jeton (`azp`) et le rôle doivent correspondre :
 
-Le service est fermé par défaut : toute route exige un jeton, sauf les sondes.
-Le jeton n'est jamais accepté dans l'URL.
+| Qui | Realm | Appli (`azp`) | Condition |
+| --- | --- | --- | --- |
+| Voyageur | `client` | `atoo-mobile` | rôle `client` |
+| Personnel | `business` | `atoo-business` | rôle `hotel-staff` |
+| Service | `business` | un service listé | compte de service de ce client (`service-account-<client>`) |
 
-**Les permissions.**
+Tout le reste est refusé, y compris le back-office ATOO. Le service est fermé
+par défaut : toute route exige un jeton, sauf les sondes. Le jeton n'est jamais
+accepté dans l'URL, et un refus n'explique pas ce qui cloche.
 
-- `billing.collect` : voir les comptes, encaisser, demander une correction,
-  facturer.
+**Les droits du personnel.** Le jeton dit **qui** est l'employé ; la copie
+locale des droits (`staff_access`) dit **ce qu'il peut faire, et où**.
+
+- L'appli envoie l'hôtel dans l'en-tête `X-Establishment-Id`. Sans droits
+  connus pour cette personne dans cet hôtel : 403. Un hôtel n'est donc jamais
+  pris dans le jeton ni cru sur parole.
+- `billing.collect` : voir les comptes, demander une correction, facturer,
+  télécharger les PDF.
 - `billing.adjust` : approuver les corrections et émettre les avoirs.
 - Le propriétaire de l'hôtel a les deux.
-- Le back-office ATOO n'a accès à rien.
+- Un retrait de droits vaut tout de suite, même si le jeton est encore valide.
 
-**Les clés de service.** Elles servent aux appels entre services.
+**Les appels entre services.** Chaque service présente le jeton de son compte
+de service Keycloak (`client_credentials`).
 
-- La clé passe dans l'en-tête `X-Atoo-Service-Key`. Le service n'en garde que
-  l'empreinte et la compare en temps constant.
-- Chaque appelant n'a que son droit : la clé de Services du séjour ne peut pas
-  rapporter un paiement.
+- Chaque service n'a que son droit : Hébergement ne peut que lire le reste
+  dû. Paiement n'a plus aucune route : un paiement ne peut être inscrit que
+  par message.
 - Un jeton de personne n'ouvre jamais une route interne, même celui d'un
-  propriétaire. Une clé de service n'ouvre jamais une route de personne.
+  propriétaire. Un jeton de service n'ouvre jamais une route de personne.
 
 **Les données.**
 
 - Qui agit est lu dans le jeton, jamais dans l'URL ni dans le corps.
 - Un séjour d'un autre voyageur ou d'un autre hôtel est « introuvable », jamais
   « interdit ».
-- Le voyageur ne voit ni les références de paiement ni l'employé qui a
-  encaissé.
-- Ce que Réservation renvoie est vérifié avant usage : référence, identifiants,
-  dates, devise XOF, montant borné.
+- Le voyageur ne voit ni les références de paiement ni qui a approuvé une
+  correction.
+- Chaque message est vérifié avant de toucher au compte : identifiants,
+  référence, dates, devise XOF, montants bornés, taille (64 Ko). Un message
+  qui contredit le compte n'est jamais « arrangé » : il part en file d'erreur.
+- Le corps d'un message n'est jamais écrit dans les journaux.
+- E-mail et téléphone du voyageur ne sont gardés que pour accompagner
+  l'annonce d'une facture ; aucune route ne les affiche.
 - Les textes sont rendus tels quels : les applications les affichent comme du
   texte, jamais comme du HTML.

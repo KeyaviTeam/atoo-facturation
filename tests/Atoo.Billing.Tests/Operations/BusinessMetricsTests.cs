@@ -17,8 +17,8 @@ public sealed class BusinessMetricsTests(PostgresFixture database)
         using var creditNotes = TestMetrics.Collect(s.Api.Services, "atoo.billing.credit_notes.issued");
         var paymentId = Guid.NewGuid();
 
-        (await s.OnlinePay(100_000, paymentId)).EnsureSuccessStatusCode();
-        (await s.OnlinePay(100_000, paymentId)).EnsureSuccessStatusCode(); // répétition : non comptée
+        await s.OnlinePay(100_000, paymentId);
+        await s.OnlinePay(100_000, paymentId); // répétition : non comptée
         var invoice = await (await s.HotelIssueInvoice()).ReadAsync<InvoiceView>();
         (await s.CreditNote(invoice.Id)).EnsureSuccessStatusCode();
 

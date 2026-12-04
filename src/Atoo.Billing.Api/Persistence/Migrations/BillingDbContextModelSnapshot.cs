@@ -100,11 +100,97 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Atoo.Billing.Api.Domain.EarlyMovement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("amount");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("channel");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("method");
+
+                    b.Property<string>("Provider")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("provider");
+
+                    b.Property<string>("ProviderReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("provider_reference");
+
+                    b.Property<DateTimeOffset>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at");
+
+                    b.Property<string>("Reference")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reference");
+
+                    b.Property<Guid>("ReservationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reservation_id");
+
+                    b.Property<string>("SourceKey")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("source_key");
+
+                    b.HasKey("Id")
+                        .HasName("pk_early_movement");
+
+                    b.HasIndex("ReservationId")
+                        .HasDatabaseName("ix_early_movement_reservation_id");
+
+                    b.HasIndex("SourceKey")
+                        .IsUnique()
+                        .HasDatabaseName("ix_early_movement_source_key");
+
+                    b.ToTable("early_movement", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_early_movement_amount", "amount > 0 AND amount <= 1000000000");
+                        });
+                });
+
             modelBuilder.Entity("Atoo.Billing.Api.Domain.Folio", b =>
                 {
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid")
                         .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at");
+
+                    b.Property<DateTimeOffset?>("CheckedInAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("checked_in_at");
+
+                    b.Property<DateTimeOffset?>("CheckedOutAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("checked_out_at");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -119,7 +205,12 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("establishment_name");
 
-                    b.Property<Guid>("GuestId")
+                    b.Property<string>("GuestEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasColumnName("guest_email");
+
+                    b.Property<Guid?>("GuestId")
                         .HasColumnType("uuid")
                         .HasColumnName("guest_id");
 
@@ -128,6 +219,15 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
                         .HasColumnName("guest_name");
+
+                    b.Property<string>("GuestPhone")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("guest_phone");
+
+                    b.Property<Guid>("ReservationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reservation_id");
 
                     b.Property<string>("ReservationReference")
                         .IsRequired()
@@ -153,6 +253,12 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("stay_price");
 
+                    b.Property<string>("StayStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("stay_status");
+
                     b.Property<DateOnly>("StayTo")
                         .HasColumnType("date")
                         .HasColumnName("stay_to");
@@ -165,6 +271,10 @@ namespace Atoo.Billing.Api.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_folio");
+
+                    b.HasIndex("ReservationId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_folio_reservation_id");
 
                     b.HasIndex("ReservationReference")
                         .IsUnique()
@@ -273,6 +383,10 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("cancelled_by");
 
+                    b.Property<Guid?>("CreditNoteId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("credit_note_id");
+
                     b.Property<string>("CreditNoteNumber")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
@@ -297,7 +411,7 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("folio_id");
 
-                    b.Property<Guid>("GuestId")
+                    b.Property<Guid?>("GuestId")
                         .HasColumnType("uuid")
                         .HasColumnName("guest_id");
 
@@ -369,6 +483,11 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_invoice");
 
+                    b.HasIndex("CreditNoteId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_invoice_credit_note_id")
+                        .HasFilter("credit_note_id IS NOT NULL");
+
                     b.HasIndex("FolioId")
                         .IsUnique()
                         .HasDatabaseName("ix_invoice_folio_id")
@@ -386,7 +505,50 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_invoice_establishment_id_number");
 
-                    b.ToTable("invoice", (string)null);
+                    b.ToTable("invoice", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_invoice_credit_note", "(credit_note_id IS NULL) = (credit_note_number IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Atoo.Billing.Api.Domain.StaffAccess", b =>
+                {
+                    b.Property<Guid>("EstablishmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("establishment_id");
+
+                    b.Property<Guid>("Subject")
+                        .HasColumnType("uuid")
+                        .HasColumnName("subject");
+
+                    b.Property<bool>("IsOwner")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_owner");
+
+                    b.PrimitiveCollection<string[]>("Permissions")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("permissions");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<bool>("Revoked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("revoked");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("EstablishmentId", "Subject")
+                        .HasName("pk_staff_access");
+
+                    b.ToTable("staff_access", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_staff_access_revision", "revision >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Atoo.Billing.Api.Persistence.DocumentSequence", b =>
@@ -411,6 +573,98 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_document_sequence_positive", "last_number > 0");
                         });
+                });
+
+            modelBuilder.Entity("Atoo.Billing.Api.Persistence.OutboxMessage", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("message_id");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Exchange")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("exchange");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("last_error");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at");
+
+                    b.Property<string>("RoutingKey")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("routing_key");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("type");
+
+                    b.HasKey("MessageId")
+                        .HasName("pk_outbox_events");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("ix_outbox_events_created_at")
+                        .HasFilter("published_at IS NULL");
+
+                    b.ToTable("outbox_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_outbox_attempts", "attempts >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Atoo.Billing.Api.Persistence.ProcessedMessage", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("message_id");
+
+                    b.Property<string>("Handler")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("handler");
+
+                    b.Property<DateTimeOffset>("ProcessedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("processed_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("MessageId", "Handler")
+                        .HasName("pk_processed_messages");
+
+                    b.ToTable("processed_messages", (string)null);
                 });
 
             modelBuilder.Entity("Atoo.Billing.Api.Domain.AdjustmentRequest", b =>

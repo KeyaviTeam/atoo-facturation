@@ -31,7 +31,7 @@ public static partial class BillingRules
     public const int PayerNameMaxLength = 200;
     public const int PayerTaxIdMaxLength = 50;
 
-    /// <summary>Référence d'un encaissement au comptoir (numéro de ticket de carte, de virement…).</summary>
+    /// <summary>Référence d'un paiement chez son prestataire (numéro de transaction Wave, de ticket de carte…).</summary>
     public const int ExternalReferenceMaxLength = 100;
 
     /// <summary>Montant strictement positif, sous le plafond.</summary>
@@ -65,28 +65,17 @@ public static partial class BillingRules
         return string.IsNullOrEmpty(value) ? null : Bounded(value, maxLength, label);
     }
 
-    /// <summary>Lit le moyen de paiement tel que les applications l'écrivent (<c>MOBILE_MONEY</c>).</summary>
-    public static CounterMethod ParseCounterMethod(string? value) => value?.Trim().ToUpperInvariant() switch
-    {
-        "CASH" => CounterMethod.Cash,
-        "CARD" => CounterMethod.Card,
-        "MOBILE_MONEY" => CounterMethod.MobileMoney,
-        "BANK_TRANSFER" => CounterMethod.BankTransfer,
-        _ => throw new RuleException(RuleCode.InvalidMethod, "Moyen de paiement inconnu : CASH, CARD, MOBILE_MONEY ou BANK_TRANSFER."),
-    };
-
     /// <summary>
     /// Prestataire d'un paiement en ligne, donné par le service Paiement
     /// (<c>WAVE</c>…). La liste n'est pas figée ici : chaque nouveau
     /// prestataire est l'affaire du service Paiement. On exige seulement un
     /// nom court en majuscules, qui ne peut rien injecter dans un libellé.
     /// </summary>
-    public static string ParseProvider(string? value)
+    /// <returns>Le nom en majuscules, ou <c>null</c> s'il est mal écrit.</returns>
+    public static string? NormalizeProvider(string value)
     {
-        var provider = value?.Trim().ToUpperInvariant();
-        return provider is not null && ProviderPattern().IsMatch(provider)
-            ? provider
-            : throw new RuleException(RuleCode.InvalidMethod, "Prestataire attendu : un nom court en lettres (WAVE, ORANGE_MONEY…).");
+        var provider = value.Trim().ToUpperInvariant();
+        return ProviderPattern().IsMatch(provider) ? provider : null;
     }
 
     public static string LabelOf(CounterMethod method) => method switch
@@ -108,6 +97,32 @@ public static partial class BillingRules
         _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Moyen de paiement inconnu."),
     };
 
+    /// <summary>Longueur maximale d'une adresse e-mail (RFC 5321).</summary>
+    public const int EmailMaxLength = 254;
+
+    /// <summary>Longueur maximale d'un numéro E.164 : « + » et 15 chiffres.</summary>
+    public const int PhoneMaxLength = 16;
+
+    /// <summary>
+    /// Une adresse e-mail plausible : une seule « @ », pas d'espace ni de
+    /// caractère de contrôle, longueur bornée. Ce n'est pas une validation
+    /// complète (seul l'envoi le peut) ; elle écarte ce qui ne peut pas
+    /// servir, ou qui pourrait injecter quelque chose dans un e-mail.
+    /// </summary>
+    /// <returns>L'adresse sans espaces autour, ou <c>null</c> si elle est absente ou mal écrite.</returns>
+    public static string? ContactEmail(string? value)
+    {
+        var email = value?.Trim();
+        return email is not null && email.Length <= EmailMaxLength && EmailPattern().IsMatch(email) ? email : null;
+    }
+
+    /// <summary>Téléphone au format international E.164 (<c>+2250707070707</c>), sinon <c>null</c>.</summary>
+    public static string? ContactPhone(string? value)
+    {
+        var phone = value?.Trim();
+        return phone is not null && PhonePattern().IsMatch(phone) ? phone : null;
+    }
+
     private static string Bounded(string value, int maxLength, string label) =>
         value.Length <= maxLength
             ? value
@@ -115,4 +130,12 @@ public static partial class BillingRules
 
     [System.Text.RegularExpressions.GeneratedRegex("^[A-Z][A-Z0-9_]{1,29}$")]
     private static partial System.Text.RegularExpressions.Regex ProviderPattern();
+
+    // Partie locale, « @ », domaine avec au moins un point ; ni espace, ni
+    // « @ » en trop, ni caractère de contrôle (retour à la ligne…).
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+\.[^@\s\p{Cc}]+$")]
+    private static partial System.Text.RegularExpressions.Regex EmailPattern();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^\+[1-9][0-9]{6,14}$")]
+    private static partial System.Text.RegularExpressions.Regex PhonePattern();
 }

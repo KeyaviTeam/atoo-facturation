@@ -30,6 +30,6 @@ USER $APP_UID
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 
-# Le secret JWT n'est PAS dans l'image : il est fourni au lancement
-# (variable d'environnement Atoo__Jwt__Secret).
+# Aucun secret dans l'image : la connexion à la base et la clé vers
+# Réservation sont fournies au lancement (variables d'environnement, voir README).
 ENTRYPOINT ["dotnet", "Atoo.Billing.Api.dll"]

@@ -57,7 +57,7 @@ public sealed class Invoice
     public Guid Id { get; private set; }
     public Guid FolioId { get; private set; }
     public Guid EstablishmentId { get; private set; }
-    public Guid GuestId { get; private set; }
+    public Guid? GuestId { get; private set; }
     public string ReservationReference { get; private set; } = string.Empty;
 
     /// <summary>Numéro de facture, sans trou, par hôtel : <c>F-000042</c>.</summary>
@@ -77,6 +77,9 @@ public sealed class Invoice
 
     /// <summary>Employé qui l'a émise ; vide quand le voyageur l'a obtenue lui-même après son départ.</summary>
     public Guid? IssuedBy { get; private set; }
+
+    /// <summary>Identifiant de l'avoir qui l'annule : un document à part, avec son propre PDF.</summary>
+    public Guid? CreditNoteId { get; private set; }
 
     /// <summary>Numéro de l'avoir qui l'annule : <c>AV-000003</c>.</summary>
     public string? CreditNoteNumber { get; private set; }
@@ -148,6 +151,7 @@ public sealed class Invoice
         }
 
         Status = InvoiceStatus.Cancelled;
+        CreditNoteId = Guid.CreateVersion7(now);
         CreditNoteNumber = CreditNoteNumberOf(creditNoteSequence);
         CancelledAt = now;
         CancelledBy = cancelledBy;

@@ -7,7 +7,7 @@ namespace Atoo.Billing.Api.Domain;
 /// </remarks>
 public enum EntryKind
 {
-    /// <summary>Les nuits, au prix fixé par Réservation (ou l'écart quand ce prix change).</summary>
+    /// <summary>Les nuits, au prix de la réservation confirmée (ou l'écart des frais retenus après une annulation).</summary>
     Stay,
 
     /// <summary>Un service livré (commande en chambre…), toujours positif.</summary>
@@ -26,10 +26,10 @@ public enum EntryKind
 /// <summary>Par où l'argent est passé.</summary>
 public enum PaymentChannel
 {
-    /// <summary>Paiement en ligne, rapporté par le service Paiement.</summary>
+    /// <summary>Paiement en ligne (Wave, carte), rapporté par le service Paiement.</summary>
     Online,
 
-    /// <summary>Encaissement à la réception, saisi par un employé.</summary>
+    /// <summary>Encaissement à la réception, rapporté par le service Paiement.</summary>
     Counter,
 }
 

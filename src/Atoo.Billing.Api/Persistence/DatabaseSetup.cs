@@ -20,8 +20,8 @@ public static class DatabaseSetup
 {
     public static IServiceCollection AddBillingDatabase(this IServiceCollection services, IConfiguration configuration)
     {
-        // Comme pour le secret JWT : sans base configurée, le service refuse
-        // de démarrer au lieu d'échouer au premier encaissement.
+        // Sans base configurée, le service refuse de démarrer au lieu
+        // d'échouer à la première requête.
         services.AddOptions<DatabaseOptions>()
             .Bind(configuration.GetSection(DatabaseOptions.SectionName))
             .Validate(o => !string.IsNullOrWhiteSpace(o.Billing),
@@ -42,16 +42,19 @@ public static class DatabaseSetup
 }
 
 /// <summary>
-/// Utilisé uniquement par l'outil <c>dotnet ef</c> pour générer les
-/// migrations. Il n'ouvre aucune connexion : générer une migration compare
-/// le modèle C# au dernier instantané, sans toucher à une base.
+/// Utilisé uniquement par l'outil <c>dotnet ef</c>. Générer une migration
+/// n'ouvre aucune connexion : on compare le modèle C# au dernier instantané.
+/// Pour APPLIQUER les migrations, la connexion (compte propriétaire des
+/// tables) vient de la variable <c>ConnectionStrings__Billing</c> ou de
+/// l'option <c>--connection</c> ; jamais d'un fichier.
 /// </summary>
 internal sealed class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<BillingDbContext>
 {
     public BillingDbContext CreateDbContext(string[] args)
     {
         var options = new DbContextOptionsBuilder<BillingDbContext>();
-        DatabaseSetup.Configure(options, "Host=localhost;Database=atoo_billing_design");
+        DatabaseSetup.Configure(options,
+            Environment.GetEnvironmentVariable("ConnectionStrings__Billing") ?? "Host=localhost;Database=atoo_billing_design");
         return new BillingDbContext(options.Options);
     }
 }

@@ -28,8 +28,7 @@ public sealed record EntryView(
 
 /// <summary>
 /// Le compte d'un séjour : ce qu'il coûte, ce qui est payé, ce qui reste.
-/// <c>UpToDate</c> faux : Réservation n'a pas répondu, le prix du séjour
-/// est celui du dernier passage.
+/// <c>StayStatus</c> dit où en est le séjour (confirmé, arrivé, parti, annulé).
 /// </summary>
 public sealed record FolioView(
     string Reference,
@@ -41,18 +40,14 @@ public sealed record FolioView(
     string GuestName,
     DateOnly StayFrom,
     DateOnly StayTo,
-    bool UpToDate,
+    StayStatus StayStatus,
     IReadOnlyList<EntryView> Entries)
 {
-    public static FolioView Of(LoadedFolio loaded, bool forHotel)
-    {
-        var folio = loaded.Folio;
-        return new FolioView(
-            folio.ReservationReference, folio.Status, BillingRules.Currency,
-            folio.TotalCharges, folio.TotalPaid, folio.BalanceDue,
-            folio.GuestName, folio.StayFrom, folio.StayTo, loaded.IsUpToDate,
-            [.. folio.Entries.OrderBy(e => e.Position).Select(e => EntryView.Of(e, forHotel))]);
-    }
+    public static FolioView Of(Folio folio, bool forHotel) => new(
+        folio.ReservationReference, folio.Status, BillingRules.Currency,
+        folio.TotalCharges, folio.TotalPaid, folio.BalanceDue,
+        folio.GuestName, folio.StayFrom, folio.StayTo, folio.StayStatus,
+        [.. folio.Entries.OrderBy(e => e.Position).Select(e => EntryView.Of(e, forHotel))]);
 }
 
 /// <summary>Réponse aux services internes : la ligne inscrite et le compte qui en résulte.</summary>
@@ -63,11 +58,10 @@ public sealed record InternalEntryView(Guid EntryId, string Reference, FolioStat
 }
 
 /// <summary>Le reste dû, pour un autre service (Réservation affiche « payée » ou « acompte versé »).</summary>
-public sealed record BalanceView(string Reference, FolioStatus Status, long TotalCharges, long TotalPaid, long BalanceDue, bool UpToDate)
+public sealed record BalanceView(string Reference, FolioStatus Status, long TotalCharges, long TotalPaid, long BalanceDue)
 {
-    public static BalanceView Of(LoadedFolio loaded) => new(
-        loaded.Folio.ReservationReference, loaded.Folio.Status,
-        loaded.Folio.TotalCharges, loaded.Folio.TotalPaid, loaded.Folio.BalanceDue, loaded.IsUpToDate);
+    public static BalanceView Of(Folio folio) => new(
+        folio.ReservationReference, folio.Status, folio.TotalCharges, folio.TotalPaid, folio.BalanceDue);
 }
 
 public sealed record AdjustmentView(
@@ -89,7 +83,8 @@ public sealed record AdjustmentView(
 public sealed record InvoiceLineView(int Position, EntryKind Kind, string Description, long Amount, DateTimeOffset Date);
 
 /// <summary>L'avoir qui annule une facture.</summary>
-public sealed record CreditNoteView(string Number, DateTimeOffset IssuedAt, string Reason);
+/// <param name="PdfPath">Chemin du PDF de l'avoir (même jeton que pour cette route).</param>
+public sealed record CreditNoteView(string Number, DateTimeOffset IssuedAt, string Reason, string PdfPath);
 
 /// <summary>Une facture complète, de quoi fabriquer le PDF sans rien demander d'autre.</summary>
 public sealed record InvoiceView(
@@ -108,6 +103,7 @@ public sealed record InvoiceView(
     long TotalPaid,
     DateTimeOffset IssuedAt,
     Guid? IssuedBy,
+    string PdfPath,
     CreditNoteView? CreditNote,
     IReadOnlyList<InvoiceLineView> Lines)
 {
@@ -115,7 +111,10 @@ public sealed record InvoiceView(
         i.Id, i.Number, i.Status, i.ReservationReference, i.PayerName, i.PayerTaxId, i.GuestName, i.EstablishmentName,
         i.StayFrom, i.StayTo, i.Currency, i.TotalCharges, i.TotalPaid, i.IssuedAt,
         forHotel ? i.IssuedBy : null,
-        i.CreditNoteNumber is null ? null : new CreditNoteView(i.CreditNoteNumber, i.CancelledAt!.Value, i.CancelReason!),
+        BillingEndpoints.DocumentPdfPath(i.Id),
+        i.CreditNoteNumber is null
+            ? null
+            : new CreditNoteView(i.CreditNoteNumber, i.CancelledAt!.Value, i.CancelReason!, BillingEndpoints.DocumentPdfPath(i.CreditNoteId!.Value)),
         [.. i.Lines.OrderBy(l => l.Position).Select(l => new InvoiceLineView(l.Position, l.Kind, l.Description, l.Amount, l.Date))]);
 }
 
@@ -127,8 +126,6 @@ public sealed record InvoiceSummaryView(
 // --- Corps de requête. Champs facultatifs à la lecture : c'est le domaine
 // --- qui dit ce qui manque, avec un code clair, plutôt qu'une erreur JSON.
 
-public sealed record CounterPaymentBody(string? Method, long? Amount, string? Reference);
-
 public sealed record AdjustmentBody(long? Amount, string? Reason);
 
 public sealed record DecisionBody(bool? Approved, string? Note);
@@ -136,9 +133,5 @@ public sealed record DecisionBody(bool? Approved, string? Note);
 public sealed record InvoiceBody(string? PayerName, string? PayerTaxId);
 
 public sealed record CreditNoteBody(string? Reason);
-
-public sealed record OnlinePaymentBody(Guid? PaymentId, string? Provider, long? Amount);
-
-public sealed record RefundBody(Guid? RefundId, string? Provider, long? Amount);
 
 public sealed record ChargeBody(Guid? SourceId, string? Description, long? Amount);

@@ -1,50 +1,70 @@
 using System.Text;
 using Atoo.Billing.DevTools;
 
-// Outils de développement du service Facturation. Voir le README, section
-// « Tester en local sans Spring ».
+// Outils de développement du service Facturation, branchés sur l'infra
+// commune locale (atoo-infra). Voir le README, section « Lancer en local ».
 //
-//   secrets           crée les secrets de développement qui manquent
-//   reservation       lance le faux service Réservation (port 8091)
-//   jeton <rôle>      affiche un jeton de test (voyageur, receptionniste…)
-//   demo [adresse]    joue un scénario complet contre le service lancé
+//   secrets              écrit la connexion à la base et le mot de passe RabbitMQ
+//   migrer               crée ou met à jour les tables (compte billing_flyway)
+//   droits <rôle> [-r]   donne (ou retire avec -r) ses droits à un employé de test
+//   jeton <rôle>         affiche un vrai jeton du Keycloak local
+//   publier <message>    publie un message d'Hébergement ou de Paiement dans le RabbitMQ local
 
 Console.OutputEncoding = Encoding.UTF8;
 
 var command = args.FirstOrDefault()?.ToLowerInvariant();
-if (command is "secrets" or "secret")
+var roles = string.Join(", ", DevData.People.Select(p => p.Role));
+if (command is not ("secrets" or "migrer" or "droits" or "jeton" or "publier"))
 {
-    return DevSecrets.CreateMissing();
+    Console.WriteLine("Commandes : secrets | migrer | droits <rôle> [-r] | jeton <rôle> | " + DevMessages.Usage);
+    return command is null ? 0 : 1;
 }
 
-var secret = DevSecrets.Read(DevSecrets.JwtKey);
-var outgoing = DevSecrets.Read(DevSecrets.OutgoingKey);
-if (command is "reservation" or "jeton" or "demo" && !(DevSecrets.IsUsable(secret) && DevSecrets.IsUsable(outgoing)))
+var env = DevInfra.ReadEnv();
+if (env is null)
 {
-    Console.WriteLine("Secrets de développement absents.");
-    Console.WriteLine("Lancez d'abord : dotnet run --project tools/Atoo.Billing.DevTools -- secrets");
     return 1;
 }
 
-switch (command)
+try
 {
-    case "reservation":
-        return await FakeReservationService.RunAsync(args[1..], outgoing!);
+    switch (command)
+    {
+        case "secrets":
+            return DevSecrets.Write(env);
 
-    case "jeton":
-        var person = args.Length > 1 ? DevData.FindPerson(args[1]) : null;
-        if (person is null)
-        {
-            Console.WriteLine("Rôle attendu : " + string.Join(", ", DevData.People.Select(p => p.Role)));
-            return 1;
-        }
-        Console.WriteLine(DevTokens.For(person, secret!));
-        return 0;
+        case "migrer":
+            return DevDatabase.Migrate(env);
 
-    case "demo":
-        return await DemoScenario.RunAsync(args.Length > 1 ? args[1] : "http://localhost:5082", secret!);
+        case "droits":
+            var employee = args.Length > 1 ? DevData.FindPerson(args[1]) : null;
+            if (employee?.Permissions is null)
+            {
+                Console.WriteLine("Rôle attendu : " + string.Join(", ", DevData.People.Where(p => p.Permissions is not null).Select(p => p.Role)));
+                return 1;
+            }
+            return await DevDatabase.GrantAsync(employee, env, revoke: args.Contains("-r"));
 
-    default:
-        Console.WriteLine("Commandes : secrets | reservation | jeton <rôle> | demo [adresse-du-service]");
-        return command is null ? 0 : 1;
+        case "jeton":
+            var person = args.Length > 1 ? DevData.FindPerson(args[1]) : null;
+            if (person is null)
+            {
+                Console.WriteLine("Rôle attendu : " + roles);
+                return 1;
+            }
+            // Le jeton seul sur la sortie : utilisable tel quel dans un script.
+            // Il expire en 15 minutes (réglage des realms d'atoo-infra).
+            Console.WriteLine(await DevKeycloak.TokenAsync(person, env));
+            return 0;
+
+        default: // publier
+            return await DevMessages.PublishAsync(args[1..], env);
+    }
+}
+catch (Exception error) when (error is InvalidOperationException or FormatException or HttpRequestException
+    or Npgsql.NpgsqlException or RabbitMQ.Client.Exceptions.BrokerUnreachableException)
+{
+    // Messages sans secret : noms de variables, codes d'erreur Keycloak, PostgreSQL ou RabbitMQ.
+    Console.WriteLine(error.Message);
+    return 1;
 }

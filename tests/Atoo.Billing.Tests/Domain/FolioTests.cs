@@ -9,7 +9,17 @@ public sealed class FolioTests
     private static readonly DateTimeOffset Now = new(2026, 12, 3, 14, 0, 0, TimeSpan.Zero);
     private static readonly Guid Employee = Guid.NewGuid();
 
-    private static Folio OpenFolio(long price = 100_000) => Folio.Open(TestStays.Stay(price: price), Now);
+    private static readonly ConfirmedStay Stay = TestStays.Stay();
+
+    private static Folio OpenFolio(long price = 100_000) => Folio.Open(Stay with { TotalAmount = price }, Now);
+
+    private static FolioEntry Online(Folio folio, long amount) => folio.RecordPayment(TestStays.Online(Stay, amount), Now);
+
+    private static FolioEntry AtCounter(Folio folio, long amount) => folio.RecordPayment(TestStays.AtCounter(Stay, amount), Now);
+
+    private static FolioEntry Refund(Folio folio, long amount) => folio.RecordRefund(TestStays.Refund(Stay, amount), Now);
+
+    private static CancelledStay Cancellation(long paid, long refund) => new(Stay.ReservationId, paid, refund, Now);
 
     private static RuleCode Refused(Action action) => Assert.Throws<RuleException>(action).Code;
 
@@ -33,31 +43,79 @@ public sealed class FolioTests
     }
 
     [Fact]
-    public void Un_prix_qui_change_ajoute_l_ecart_sans_reecrire_l_origine()
+    public void A_l_ouverture_le_compte_porte_l_identite_de_la_reservation()
     {
         var folio = OpenFolio();
 
-        // Prolongation d'une nuit, puis remise.
-        folio.SyncWith(TestStays.Stay(price: 150_000), Now);
-        folio.SyncWith(TestStays.Stay(price: 140_000), Now);
-
-        Assert.Equal([100_000, 50_000, -10_000], folio.Entries.Select(e => e.Amount));
-        Assert.All(folio.Entries.Skip(1), e => Assert.EndsWith("changement de prix", e.Description, StringComparison.Ordinal));
-        Assert.Equal(140_000, folio.BalanceDue);
+        Assert.Equal((Stay.ReservationId, Stay.Reference, Stay.EstablishmentId, Stay.GuestId),
+            (folio.ReservationId, folio.ReservationReference, folio.EstablishmentId, folio.GuestId));
+        Assert.Equal(StayStatus.Confirmed, folio.StayStatus);
+        Assert.False(folio.HasDeparted);
     }
 
     [Fact]
-    public void Le_meme_prix_relu_n_ajoute_rien()
+    public void Arrivee_puis_depart_ouvrent_la_facture_au_voyageur()
     {
         var folio = OpenFolio();
-        var revision = folio.Revision;
 
-        folio.SyncWith(TestStays.Stay(price: 100_000, guestName: "Awa Traoré-Koné"), Now);
+        folio.CheckIn(Now);
+        Assert.Equal(StayStatus.CheckedIn, folio.StayStatus);
+        Assert.False(folio.HasDeparted);
 
-        Assert.Single(folio.Entries);
-        Assert.Equal(revision, folio.Revision);
-        // Le nom suit Réservation, lui.
-        Assert.Equal("Awa Traoré-Koné", folio.GuestName);
+        folio.CheckOut(Now.AddDays(2));
+        Assert.True(folio.HasDeparted);
+        Assert.Equal(Now.AddDays(2), folio.CheckedOutAt);
+    }
+
+    [Fact]
+    public void Annuler_ramene_le_prix_aux_frais_retenus_sans_reecrire_l_origine()
+    {
+        var folio = OpenFolio();
+        Online(folio, 30_000);
+
+        // 30 000 payés, 20 000 rendus : l'hôtel garde 10 000.
+        Assert.True(folio.Cancel(Cancellation(paid: 30_000, refund: 20_000), Now));
+
+        Assert.Equal([100_000, -30_000, -90_000], folio.Entries.Select(e => e.Amount));
+        Assert.Equal("Annulation : frais retenus (10 000 FCFA)", folio.Entries[^1].Description);
+        Assert.Equal(StayStatus.Cancelled, folio.StayStatus);
+        Assert.Equal(10_000, folio.TotalCharges);
+        // Le remboursement n'est pas encore arrivé : 20 000 en trop pour l'instant.
+        Assert.Equal(-20_000, folio.BalanceDue);
+
+        Refund(folio, 20_000);
+        Assert.Equal(0, folio.BalanceDue);
+    }
+
+    [Fact]
+    public void Une_annulation_sans_frais_ne_laisse_rien_a_facturer()
+    {
+        var folio = OpenFolio();
+
+        folio.Cancel(Cancellation(paid: 0, refund: 0), Now);
+
+        Assert.Equal("Annulation sans frais", folio.Entries[^1].Description);
+        Assert.Equal((0, 0), (folio.TotalCharges, folio.BalanceDue));
+        Assert.Equal(RuleCode.NothingToInvoice, Refused(folio.Close));
+    }
+
+    [Fact]
+    public void Une_annulation_recue_deux_fois_ne_compte_qu_une_fois()
+    {
+        var folio = OpenFolio();
+        folio.Cancel(Cancellation(0, 0), Now);
+
+        Assert.False(folio.Cancel(Cancellation(0, 0), Now));
+        Assert.Equal(2, folio.Entries.Count);
+    }
+
+    [Fact]
+    public void Un_sejour_annule_ne_recoit_plus_de_services()
+    {
+        var folio = OpenFolio();
+        folio.Cancel(Cancellation(0, 0), Now);
+
+        Assert.Equal(RuleCode.StayCancelled, Refused(() => folio.AddServiceCharge(Guid.NewGuid(), "Bar", 1_000, Now)));
     }
 
     [Fact]
@@ -66,9 +124,9 @@ public sealed class FolioTests
         var folio = OpenFolio();
 
         folio.AddServiceCharge(Guid.NewGuid(), "Dîner en chambre", 12_000, Now);
-        folio.RecordOnlinePayment(Guid.NewGuid(), "wave", 30_000, Now);
-        folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 2_000, null, Employee, Now);
-        folio.RecordRefund(Guid.NewGuid(), "WAVE", 5_000, Now);
+        Online(folio, 30_000);
+        AtCounter(folio, 2_000);
+        Refund(folio, 5_000);
 
         Assert.Equal([100_000, 12_000, -30_000, -2_000, 5_000], folio.Entries.Select(e => e.Amount));
         Assert.Equal(112_000, folio.TotalCharges);
@@ -78,51 +136,29 @@ public sealed class FolioTests
     }
 
     [Fact]
-    public void Un_paiement_en_ligne_garde_son_prestataire_en_majuscules()
+    public void Un_paiement_en_ligne_garde_son_prestataire_et_sa_reference()
     {
-        var entry = OpenFolio().RecordOnlinePayment(Guid.NewGuid(), " wave ", 1_000, Now);
+        var entry = Online(OpenFolio(), 1_000);
 
         Assert.Equal("WAVE", entry.Method);
+        Assert.Equal("TX-TEST", entry.ExternalReference);
         Assert.Equal(PaymentChannel.Online, entry.Channel);
         Assert.Equal("Paiement en ligne (WAVE)", entry.Description);
         Assert.Null(entry.RecordedBy);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("W")]
-    [InlineData("WAVE<script>")]
-    [InlineData("ORANGE MONEY")]
-    public void Un_prestataire_mal_ecrit_est_refuse(string? provider)
-    {
-        Assert.Equal(RuleCode.InvalidMethod, Refused(() => OpenFolio().RecordOnlinePayment(Guid.NewGuid(), provider, 1_000, Now)));
-    }
-
     [Fact]
-    public void Un_encaissement_au_comptoir_garde_l_employe_le_moyen_et_la_reference()
+    public void Un_encaissement_au_comptoir_garde_le_moyen_et_le_recu()
     {
-        var entry = OpenFolio().RecordCounterPayment(Guid.NewGuid(), "mobile_money", 40_000, " TX-889 ", Employee, Now);
+        // Rapporté par Paiement : il ne dit pas quel employé a encaissé.
+        var entry = OpenFolio().RecordPayment(TestStays.AtCounter(Stay, 40_000, CounterMethod.MobileMoney, "TX-889"), Now);
 
         Assert.Equal(-40_000, entry.Amount);
         Assert.Equal(PaymentChannel.Counter, entry.Channel);
         Assert.Equal("MOBILE_MONEY", entry.Method);
         Assert.Equal("TX-889", entry.ExternalReference);
-        Assert.Equal(Employee, entry.RecordedBy);
+        Assert.Null(entry.RecordedBy);
         Assert.Equal("Encaissement à la réception (Mobile money)", entry.Description);
-    }
-
-    [Fact]
-    public void On_n_encaisse_jamais_plus_que_le_reste_du()
-    {
-        var folio = OpenFolio();
-
-        Assert.Equal(RuleCode.AmountExceedsBalance,
-            Refused(() => folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 100_001, null, Employee, Now)));
-
-        // Le reste dû exact passe.
-        folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 100_000, null, Employee, Now);
-        Assert.Equal(0, folio.BalanceDue);
     }
 
     [Fact]
@@ -130,7 +166,7 @@ public sealed class FolioTests
     {
         var folio = OpenFolio();
 
-        folio.RecordOnlinePayment(Guid.NewGuid(), "WAVE", 120_000, Now);
+        Online(folio, 120_000);
 
         Assert.Equal(-20_000, folio.BalanceDue);
     }
@@ -144,15 +180,7 @@ public sealed class FolioTests
     {
         var folio = OpenFolio();
         Assert.Equal(RuleCode.InvalidAmount, Refused(() => folio.AddServiceCharge(Guid.NewGuid(), "Bar", amount, Now)));
-        Assert.Equal(RuleCode.InvalidAmount, Refused(() => folio.RecordOnlinePayment(Guid.NewGuid(), "WAVE", amount, Now)));
-        Assert.Equal(RuleCode.InvalidAmount, Refused(() => folio.RecordCounterPayment(Guid.NewGuid(), "CASH", amount, null, Employee, Now)));
         Assert.Single(folio.Entries);
-    }
-
-    [Fact]
-    public void Un_moyen_de_paiement_inconnu_est_refuse()
-    {
-        Assert.Equal(RuleCode.InvalidMethod, Refused(() => OpenFolio().RecordCounterPayment(Guid.NewGuid(), "CHEQUE", 1_000, null, Employee, Now)));
     }
 
     [Fact]
@@ -169,11 +197,11 @@ public sealed class FolioTests
         var folio = OpenFolio();
         Assert.Equal(RuleCode.BalanceNotSettled, Refused(folio.Close));
 
-        folio.RecordOnlinePayment(Guid.NewGuid(), "WAVE", 120_000, Now);
+        Online(folio, 120_000);
         // Trop-perçu : à rembourser d'abord.
         Assert.Equal(RuleCode.BalanceNotSettled, Refused(folio.Close));
 
-        folio.RecordRefund(Guid.NewGuid(), "WAVE", 20_000, Now);
+        Refund(folio, 20_000);
         folio.Close();
         Assert.Equal(FolioStatus.Invoiced, folio.Status);
     }
@@ -185,35 +213,19 @@ public sealed class FolioTests
     }
 
     [Fact]
-    public void Un_compte_facture_refuse_charges_encaissements_et_corrections_mais_pas_l_argent_en_ligne()
+    public void Un_compte_facture_refuse_charges_et_corrections_mais_pas_l_argent_recu()
     {
         var folio = OpenFolio();
-        folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 100_000, null, Employee, Now);
+        AtCounter(folio, 100_000);
         folio.Close();
 
         Assert.Equal(RuleCode.FolioClosed, Refused(() => folio.AddServiceCharge(Guid.NewGuid(), "Bar", 1_000, Now)));
-        Assert.Equal(RuleCode.FolioClosed, Refused(() => folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 1, null, Employee, Now)));
         Assert.Equal(RuleCode.FolioClosed, Refused(() => AdjustmentRequest.Create(folio, -1_000, "Geste", Employee, Now)));
         Assert.Equal(RuleCode.FolioClosed, Refused(folio.Close));
 
         // Un paiement Wave arrivé en retard est un fait : il est inscrit.
-        folio.RecordOnlinePayment(Guid.NewGuid(), "WAVE", 1_000, Now);
+        Online(folio, 1_000);
         Assert.Equal(-1_000, folio.BalanceDue);
-    }
-
-    [Fact]
-    public void Un_compte_facture_ne_suit_plus_le_prix_jusqu_a_sa_reouverture()
-    {
-        var folio = OpenFolio();
-        folio.RecordCounterPayment(Guid.NewGuid(), "CASH", 100_000, null, Employee, Now);
-        folio.Close();
-
-        folio.SyncWith(TestStays.Stay(price: 150_000), Now);
-        Assert.Equal(2, folio.Entries.Count);
-
-        folio.Reopen();
-        folio.SyncWith(TestStays.Stay(price: 150_000), Now);
-        Assert.Equal(50_000, folio.BalanceDue);
     }
 
     [Fact]
@@ -231,7 +243,10 @@ public sealed class FolioTests
     public void Les_origines_ne_se_confondent_pas_d_une_nature_a_l_autre()
     {
         var id = Guid.NewGuid();
-        string[] sources = [Folio.PaymentSource(id), Folio.RefundSource(id), Folio.ServiceSource(id), Folio.CounterSource(id), Folio.AdjustmentSource(id)];
+        string[] sources = [
+            Folio.StaySource(id), Folio.CancellationSource(id), Folio.PaymentSource(id), Folio.RefundSource(id),
+            Folio.ServiceSource(id), Folio.AdjustmentSource(id),
+        ];
         Assert.Equal(sources.Length, sources.Distinct().Count());
     }
 

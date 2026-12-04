@@ -1,22 +1,23 @@
 using System.Globalization;
 using Atoo.Billing.Api.Security;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace Atoo.Billing.Tests.Support;
 
 /// <summary>
-/// Démarre le vrai service en mémoire, avec sa vraie chaîne de sécurité,
-/// et des secrets de test.
+/// Démarre le vrai service en mémoire, avec sa vraie chaîne de sécurité. Une
+/// seule différence avec la production : les clés publiques des realms sont
+/// données directement, au lieu d'être lues chez Keycloak.
 /// </summary>
 public class BillingApiFactory : WebApplicationFactory<Program>
 {
     public const string AllowedOrigin = "https://business.atoo.test";
-
-    /// <summary>Secret injecté ; une sous-classe peut en fournir un mauvais.</summary>
-    protected virtual string JwtSecret => TestTokens.Secret;
-
-    protected virtual bool BackofficeMfaRequired => false;
 
     /// <summary>
     /// Limite générale de requêtes par compte. Très haute par défaut : les
@@ -25,7 +26,7 @@ public class BillingApiFactory : WebApplicationFactory<Program>
     /// </summary>
     protected virtual int RequestsPerMinute => 100_000;
 
-    /// <summary>Limite des routes internes ; par défaut la même que les autres.</summary>
+    /// <summary>Limite des services appelants ; par défaut la même que les autres.</summary>
     protected virtual int InternalRequestsPerMinute => RequestsPerMinute;
 
     /// <summary>
@@ -40,29 +41,39 @@ public class BillingApiFactory : WebApplicationFactory<Program>
         // « Production » : on teste le comportement réel, pas celui de
         // développement (qui affiche par exemple les traces de pile).
         builder.UseEnvironment("Production");
-        builder.UseSetting("Atoo:Jwt:Secret", JwtSecret);
-        builder.UseSetting("Atoo:Jwt:Issuer", TestTokens.Issuer);
-        builder.UseSetting("Atoo:Jwt:BackofficeMfaRequired", BackofficeMfaRequired.ToString());
+        builder.UseSetting("Atoo:Keycloak:BusinessIssuer", TestTokens.BusinessIssuer);
+        builder.UseSetting("Atoo:Keycloak:ClientIssuer", TestTokens.ClientIssuer);
         builder.UseSetting("Atoo:Cors:AllowedOrigins:0", AllowedOrigin);
         builder.UseSetting("ConnectionStrings:Billing", ConnectionString);
-        builder.UseSetting("ReservationService:BaseUrl", "https://reservation.atoo.test");
-        builder.UseSetting("ReservationService:ServiceKey", TestServiceKeys.Outgoing);
-        Caller(builder, 0, "payment", TestServiceKeys.Payment, ServiceScopes.Payments);
-        Caller(builder, 1, "stay-services", TestServiceKeys.StayServices, ServiceScopes.Charges);
-        Caller(builder, 2, "reservation", TestServiceKeys.Reservation, ServiceScopes.Read);
+        // Aucune connexion à RabbitMQ : les tests passent les messages
+        // directement au traitement (BillingApi.PublishAsync), et le câblage
+        // RabbitMQ a ses propres tests.
+        builder.UseSetting("RabbitMq:Enabled", "false");
         var limit = RequestsPerMinute.ToString(CultureInfo.InvariantCulture);
         builder.UseSetting("Atoo:RateLimit:PermitsPerMinute", limit);
         builder.UseSetting("Atoo:RateLimit:Burst", limit);
         builder.UseSetting("Atoo:RateLimit:AnonymousPermitsPerMinute", limit);
         builder.UseSetting("Atoo:RateLimit:InternalPermitsPerMinute", InternalRequestsPerMinute.ToString(CultureInfo.InvariantCulture));
+
+        builder.ConfigureTestServices(services =>
+        {
+            TrustTestKey(services, KeycloakAuthentication.BusinessScheme, TestTokens.BusinessIssuer);
+            TrustTestKey(services, KeycloakAuthentication.ClientScheme, TestTokens.ClientIssuer);
+        });
     }
 
-    /// <summary>Déclare un service appelant par l'EMPREINTE de sa clé, comme en production.</summary>
-    private static void Caller(IWebHostBuilder builder, int index, string name, string key, string scope)
-    {
-        var prefix = $"{InternalCallerOptions.SectionName}:Callers:{index}";
-        builder.UseSetting($"{prefix}:Name", name);
-        builder.UseSetting($"{prefix}:KeySha256", ServiceKeyHandler.Fingerprint(key));
-        builder.UseSetting($"{prefix}:Scopes:0", scope);
-    }
+    /// <summary>
+    /// Ce que Keycloak publierait à l'adresse du realm : son émetteur et sa
+    /// clé publique. Le service ne fait alors aucun appel réseau.
+    /// </summary>
+    private static void TrustTestKey(IServiceCollection services, string scheme, string issuer) =>
+        services.PostConfigure<JwtBearerOptions>(scheme, bearer =>
+        {
+            var published = new OpenIdConnectConfiguration { Issuer = issuer };
+            published.SigningKeys.Add(TestTokens.PublishedKey());
+            bearer.Configuration = published;
+            // Le gestionnaire créé d'après l'adresse du realm irait la lire sur
+            // le réseau : on le remplace par un gestionnaire figé.
+            bearer.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(published);
+        });
 }

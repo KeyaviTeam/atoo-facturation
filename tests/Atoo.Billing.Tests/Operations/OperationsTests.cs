@@ -57,7 +57,7 @@ public sealed class OperationsTests
         var refused = await guest.GetAsync(Session);
 
         Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
-        Assert.Equal("TOO_MANY_REQUESTS", await refused.ProblemCodeAsync());
+        Assert.Equal("API_RATE_LIMIT_EXCEEDED", await refused.ProblemCodeAsync());
         Assert.True(refused.Headers.RetryAfter?.Delta > TimeSpan.Zero, "L'appli doit savoir quand réessayer.");
     }
 
@@ -66,7 +66,7 @@ public sealed class OperationsTests
     {
         using var api = new LimitedApi();
         using var noisy = As(api, TestTokens.Client(Guid.NewGuid().ToString()));
-        using var other = As(api, TestTokens.Employee(subject: Guid.NewGuid().ToString()));
+        using var other = As(api, TestTokens.Employee(subject: Guid.NewGuid().ToString()).Token);
 
         for (var i = 0; i <= LimitedApi.Limit; i++)
         {
@@ -86,22 +86,21 @@ public sealed class OperationsTests
     }
 
     /// <summary>
-    /// Les services n'ont pas de jeton de personne : sans seau à eux, ils
-    /// tomberaient dans la petite limite « sans jeton » et Paiement serait
-    /// freiné au premier pic d'encaissements.
+    /// Un service a son propre seau, plus grand que celui d'une personne :
+    /// sinon Paiement serait freiné au premier pic d'encaissements.
     /// </summary>
     [Fact]
     public async Task Les_services_internes_ont_leur_propre_limite()
     {
         using var api = new InternalHeavyApi();
         using var reservation = api.CreateClient();
-        reservation.DefaultRequestHeaders.Add("X-Atoo-Service-Key", TestServiceKeys.Reservation);
+        reservation.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestTokens.Service("hebergement-service"));
 
         // Référence invalide : refusée (400) avant toute base, mais APRÈS la limite.
         for (var i = 0; i < LimitedApi.Limit * 3; i++)
         {
             Assert.Equal(HttpStatusCode.BadRequest,
-                (await reservation.GetAsync("/api/v1/billing/internal/stays/pas%20valide/balance")).StatusCode);
+                (await reservation.GetAsync("/api/v1/internal/billing/stays/pas%20valide/balance")).StatusCode);
         }
     }
 

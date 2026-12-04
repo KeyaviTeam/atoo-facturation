@@ -1,43 +1,66 @@
 using System.Net.Http.Json;
+using Atoo.Billing.Api.Domain;
 using Atoo.Billing.Api.Endpoints;
-using Atoo.Billing.Api.Stays;
+using Atoo.Billing.Api.Messaging;
+using Atoo.Billing.Api.Security;
 using Atoo.Billing.Tests.Support;
 
 namespace Atoo.Billing.Tests.Endpoints;
 
 /// <summary>
-/// Un séjour prêt à jouer : le vrai service sur un vrai PostgreSQL, un
-/// voyageur, une réception, un gérant, et les trois services appelants,
-/// chacun avec sa clé.
+/// Un séjour prêt à jouer : le vrai service sur un vrai PostgreSQL, une
+/// réservation confirmée (par message, comme en vrai), un voyageur, une
+/// réception, un gérant, et les trois services appelants, chacun avec le
+/// jeton de son compte de service.
 /// </summary>
 public sealed class BillingScenario : IDisposable
 {
     public const string Prefix = BillingEndpoints.Prefix;
+    public const string InternalPrefix = BillingEndpoints.InternalPrefix;
 
-    public BillingScenario(PostgresFixture database, long price = 100_000)
+    /// <param name="hotel">Hôtel du séjour ; celui des jetons de test par défaut.</param>
+    /// <param name="settings">Réglages en plus du service (RabbitMQ activé, par exemple).</param>
+    public BillingScenario(
+        PostgresFixture database, long price = 100_000, Guid? hotel = null, IReadOnlyDictionary<string, string>? settings = null)
     {
-        Api = new BillingApi(database);
-        Stay = TestStays.Stay(price: price);
-        Api.Stays.Add(Stay);
+        Api = new BillingApi(database, settings);
+        Stay = TestStays.Stay(price: price, hotel: hotel);
+        Api.PublishAsync("reservation.confirmed", TestMessages.Confirmed(Stay)).GetAwaiter().GetResult();
 
         Guest = Api.ClientFor(TestTokens.Client());
         Receptionist = Api.ClientFor(TestTokens.Employee());
         Manager = Api.ClientFor(TestTokens.Manager());
-        Payment = Api.ServiceClient(TestServiceKeys.Payment);
-        StayServices = Api.ServiceClient(TestServiceKeys.StayServices);
-        ReservationReader = Api.ServiceClient(TestServiceKeys.Reservation);
+        Payment = Api.ServiceClient(TestTokens.Service("paiement-service"));
+        StayServices = Api.ServiceClient(TestTokens.Service("sejour-service"));
+        ReservationReader = Api.ServiceClient(TestTokens.Service("hebergement-service"));
     }
 
     public BillingApi Api { get; }
-    public StaySnapshot Stay { get; }
+    public ConfirmedStay Stay { get; }
     public string Reference => Stay.Reference;
 
     public HttpClient Guest { get; }
     public HttpClient Receptionist { get; }
     public HttpClient Manager { get; }
+    /// <summary>Jeton de paiement-service : plus aucune route HTTP ne l'accepte (il passe par messages).</summary>
     public HttpClient Payment { get; }
     public HttpClient StayServices { get; }
     public HttpClient ReservationReader { get; }
+
+    /// <summary>
+    /// La réception et le gérant travaillent désormais pour un autre hôtel :
+    /// leurs droits y sont enregistrés, et leur appli envoie ce nouvel hôtel.
+    /// </summary>
+    public void MoveStaffTo(Guid hotel)
+    {
+        Api.GrantAsync(hotel, Guid.Parse(TestTokens.EmployeeSubject), TestTokens.Receptionist).GetAwaiter().GetResult();
+        Api.GrantAsync(hotel, Guid.Parse(TestTokens.ManagerSubject), TestTokens.ManagerPermissions).GetAwaiter().GetResult();
+        foreach (var client in new[] { Receptionist, Manager })
+        {
+            client.DefaultRequestHeaders.Remove(StaffHeaders.Establishment);
+            client.DefaultRequestHeaders.Add(StaffHeaders.Establishment, hotel.ToString());
+        }
+    }
 
     // --- Voyageur -------------------------------------------------------
 
@@ -55,16 +78,6 @@ public sealed class BillingScenario : IDisposable
     public Task<HttpResponseMessage> HotelFolio(HttpClient? who = null, string? reference = null) =>
         (who ?? Receptionist).GetAsync($"{Prefix}/hotel/stays/{reference ?? Reference}/folio");
 
-    public async Task<HttpResponseMessage> CounterPay(long amount, string method = "CASH", Guid? key = null, HttpClient? who = null, string? reference = null)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{Prefix}/hotel/stays/{Reference}/payments")
-        {
-            Content = JsonContent.Create(new { method, amount, reference }),
-        };
-        request.Headers.Add("Idempotency-Key", (key ?? Guid.NewGuid()).ToString());
-        return await (who ?? Receptionist).SendAsync(request);
-    }
-
     public Task<HttpResponseMessage> RequestAdjustment(long amount, string reason = "Climatisation en panne", HttpClient? who = null) =>
         (who ?? Receptionist).PostAsJsonAsync($"{Prefix}/hotel/stays/{Reference}/adjustments", new { amount, reason });
 
@@ -77,22 +90,36 @@ public sealed class BillingScenario : IDisposable
     public Task<HttpResponseMessage> CreditNote(Guid invoiceId, string reason = "Mauvais payeur", HttpClient? who = null) =>
         (who ?? Manager).PostAsJsonAsync($"{Prefix}/hotel/invoices/{invoiceId}/credit-note", new { reason });
 
-    // --- Services internes ---------------------------------------------
+    // --- Messages des autres services ----------------------------------
 
-    public Task<HttpResponseMessage> OnlinePay(long amount, Guid? paymentId = null, string provider = "WAVE", HttpClient? who = null) =>
-        (who ?? Payment).PostAsJsonAsync($"{Prefix}/internal/stays/{Reference}/payments",
-            new { paymentId = paymentId ?? Guid.NewGuid(), provider, amount });
+    /// <summary><c>payment.succeeded</c> : paiement en ligne reçu par Paiement.</summary>
+    public Task<MessageOutcome> OnlinePay(long amount, Guid? paymentId = null, string provider = "WAVE") =>
+        Api.PublishAsync("payment.succeeded", TestMessages.Succeeded(TestStays.Online(Stay, amount, paymentId, provider)));
 
-    public Task<HttpResponseMessage> Refund(long amount, Guid? refundId = null, HttpClient? who = null) =>
-        (who ?? Payment).PostAsJsonAsync($"{Prefix}/internal/stays/{Reference}/refunds",
-            new { refundId = refundId ?? Guid.NewGuid(), provider = "WAVE", amount });
+    /// <summary><c>payment.succeeded</c> au comptoir : la réception a encaissé, Paiement le rapporte.</summary>
+    public Task<MessageOutcome> CounterPay(long amount, CounterMethod method = CounterMethod.Cash, string? receipt = null) =>
+        Api.PublishAsync("payment.succeeded", TestMessages.Succeeded(TestStays.AtCounter(Stay, amount, method, receipt)));
+
+    /// <summary><c>payment.refunded</c> : argent rendu au voyageur.</summary>
+    public Task<MessageOutcome> Refund(long amount, Guid? refundId = null) =>
+        Api.PublishAsync("payment.refunded", TestMessages.Refunded(TestStays.Refund(Stay, amount, refundId)));
+
+    public Task<MessageOutcome> CheckIn() => Api.PublishAsync("stay.checked_in", TestMessages.CheckedIn(Stay));
+
+    /// <summary><c>stay.checked_out</c> : le voyageur est parti, il peut obtenir sa facture.</summary>
+    public Task<MessageOutcome> CheckOut() => Api.PublishAsync("stay.checked_out", TestMessages.CheckedOut(Stay));
+
+    public Task<MessageOutcome> Cancel(long paid, long refund) =>
+        Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(Stay, paid, refund));
+
+    // --- Services internes (HTTP) --------------------------------------
 
     public Task<HttpResponseMessage> Charge(long amount, string description = "Dîner en chambre", Guid? sourceId = null, HttpClient? who = null) =>
-        (who ?? StayServices).PostAsJsonAsync($"{Prefix}/internal/stays/{Reference}/charges",
+        (who ?? StayServices).PostAsJsonAsync($"{InternalPrefix}/stays/{Reference}/charges",
             new { sourceId = sourceId ?? Guid.NewGuid(), description, amount });
 
     public Task<HttpResponseMessage> Balance(HttpClient? who = null) =>
-        (who ?? ReservationReader).GetAsync($"{Prefix}/internal/stays/{Reference}/balance");
+        (who ?? ReservationReader).GetAsync($"{InternalPrefix}/stays/{Reference}/balance");
 
     // --- Lecture ---------------------------------------------------------
 
@@ -104,7 +131,7 @@ public sealed class BillingScenario : IDisposable
         var due = (await HotelFolioViewAsync()).BalanceDue;
         if (due > 0)
         {
-            (await CounterPay(due)).EnsureSuccessStatusCode();
+            await CounterPay(due);
         }
     }
 

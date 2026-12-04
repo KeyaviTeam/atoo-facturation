@@ -1,5 +1,4 @@
 using Atoo.Billing.Api.Domain;
-using Atoo.Billing.Api.Stays;
 using Atoo.Billing.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -15,10 +14,15 @@ public sealed class DatabaseTests(PostgresFixture database)
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
 
+    /// <summary>Un encaissement au comptoir neuf (identifiant de paiement unique) pour ce compte.</summary>
+    private static ReceivedPayment CashFor(Folio folio, long amount) =>
+        new(Guid.NewGuid(), folio.ReservationId, folio.ReservationReference, PaymentChannel.Counter, CounterMethod.Cash, null, null, amount);
+
     private async Task<Folio> SavedFolioAsync()
     {
         await using var db = database.NewContext();
-        var folio = Folio.Open(TestStays.Stay(), Now);
+        var stay = TestStays.Stay();
+        var folio = Folio.Open(stay, Now);
         db.Folios.Add(folio);
         await db.SaveChangesAsync();
         return folio;
@@ -57,8 +61,10 @@ public sealed class DatabaseTests(PostgresFixture database)
         await using var second = database.NewContext();
         var a = await first.Folios.Include(f => f.Entries).SingleAsync(f => f.Id == folio.Id);
         var b = await second.Folios.Include(f => f.Entries).SingleAsync(f => f.Id == folio.Id);
-        a.RecordOnlinePayment(paymentId, "WAVE", 1_000, Now);
-        b.RecordOnlinePayment(paymentId, "WAVE", 1_000, Now);
+        var payment = new ReceivedPayment(paymentId, folio.ReservationId, folio.ReservationReference, PaymentChannel.Online,
+            CounterMethod.MobileMoney, "WAVE", null, 1_000);
+        a.RecordPayment(payment, Now);
+        b.RecordPayment(payment, Now);
         await first.SaveChangesAsync();
 
         await Assert.ThrowsAnyAsync<DbUpdateException>(() => second.SaveChangesAsync());
@@ -71,10 +77,37 @@ public sealed class DatabaseTests(PostgresFixture database)
         await using var first = database.NewContext();
         await using var second = database.NewContext();
         first.Folios.Add(Folio.Open(stay, Now));
-        second.Folios.Add(Folio.Open(stay with { Reference = stay.Reference.ToLowerInvariant() }, Now));
+        second.Folios.Add(Folio.Open(stay with { Reference = TestStays.NewReference() }, Now));
+        await first.SaveChangesAsync();
+
+        Assert.Equal("ix_folio_reservation_id", await RefusedAsync(() => second.SaveChangesAsync()));
+    }
+
+    [Fact]
+    public async Task Une_reference_ne_designe_qu_un_compte_quelle_que_soit_la_casse()
+    {
+        var stay = TestStays.Stay();
+        await using var first = database.NewContext();
+        await using var second = database.NewContext();
+        first.Folios.Add(Folio.Open(stay, Now));
+        second.Folios.Add(Folio.Open(stay with { ReservationId = Guid.NewGuid(), Reference = stay.Reference.ToLowerInvariant() }, Now));
         await first.SaveChangesAsync();
 
         Assert.Equal("ix_folio_reservation_reference", await RefusedAsync(() => second.SaveChangesAsync()));
+    }
+
+    [Fact]
+    public async Task Un_mouvement_en_attente_ne_s_inscrit_qu_une_fois()
+    {
+        var stay = TestStays.Stay();
+        var payment = TestStays.Online(stay, 5_000);
+        await using var first = database.NewContext();
+        await using var second = database.NewContext();
+        first.EarlyMovements.Add(EarlyMovement.Of(payment, Now));
+        second.EarlyMovements.Add(EarlyMovement.Of(payment, Now));
+        await first.SaveChangesAsync();
+
+        Assert.Equal("ix_early_movement_source_key", await RefusedAsync(() => second.SaveChangesAsync()));
     }
 
     [Fact]
@@ -83,7 +116,7 @@ public sealed class DatabaseTests(PostgresFixture database)
         var folio = await SavedFolioAsync();
         await using var db = database.NewContext();
         var tracked = await db.Folios.Include(f => f.Entries).SingleAsync(f => f.Id == folio.Id);
-        tracked.RecordOnlinePayment(Guid.NewGuid(), "WAVE", 100_000, Now);
+        tracked.RecordPayment(CashFor(tracked, 100_000), Now);
         db.Invoices.Add(Invoice.Issue(tracked, 900_001, null, null, null, Now));
         await db.SaveChangesAsync();
 
@@ -106,8 +139,9 @@ public sealed class DatabaseTests(PostgresFixture database)
         await using var second = database.NewContext();
         var a = await first.Folios.Include(f => f.Entries).SingleAsync(f => f.Id == folio.Id);
         var b = await second.Folios.Include(f => f.Entries).SingleAsync(f => f.Id == folio.Id);
-        a.RecordCounterPayment(Guid.NewGuid(), "CASH", 60_000, null, Guid.NewGuid(), Now);
-        b.RecordCounterPayment(Guid.NewGuid(), "CASH", 60_000, null, Guid.NewGuid(), Now);
+        // Deux paiements distincts écrits en même temps sur le même compte.
+        a.RecordPayment(CashFor(a, 60_000), Now);
+        b.RecordPayment(CashFor(b, 60_000), Now);
         await first.SaveChangesAsync();
 
         // Le second a lu un reste dû périmé : la base refuse (rang déjà pris,

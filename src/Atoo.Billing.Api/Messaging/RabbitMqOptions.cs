@@ -1,0 +1,53 @@
+using RabbitMQ.Client;
+
+namespace Atoo.Billing.Api.Messaging;
+
+/// <summary>
+/// Connexion à RabbitMQ (section <c>RabbitMq</c>). Le mot de passe vient
+/// toujours de l'environnement ou des secrets locaux, jamais d'un fichier.
+/// </summary>
+public sealed class RabbitMqOptions
+{
+    public const string SectionName = "RabbitMq";
+
+    /// <summary>Faux : le service ne lit aucune file (tests HTTP seuls).</summary>
+    public bool Enabled { get; set; } = true;
+
+    public string Host { get; set; } = string.Empty;
+    public int Port { get; set; } = 5672;
+    public string VirtualHost { get; set; } = string.Empty;
+    public string UserName { get; set; } = "billing";
+    public string Password { get; set; } = string.Empty;
+
+    /// <summary>Messages non confirmés à la fois, par file (règle commune : entre 10 et 50).</summary>
+    public ushort Prefetch { get; set; } = 20;
+
+    /// <summary>
+    /// Les files de la facturation, créées par atoo-infra (le service n'en
+    /// déclare aucune). Toutes passent par le même traitement.
+    /// </summary>
+    public string[] Queues { get; set; } = ["billing.reservation-events", "billing.payment-events", "billing.catalogue-events"];
+
+    /// <summary>Connexion avec reconnexion automatique ; le nom apparaît dans la console de RabbitMQ.</summary>
+    internal ConnectionFactory CreateFactory(string clientName) => new()
+    {
+        HostName = Host,
+        Port = Port,
+        VirtualHost = VirtualHost,
+        UserName = UserName,
+        Password = Password,
+        ClientProvidedName = clientName,
+        AutomaticRecoveryEnabled = true,
+    };
+
+    internal bool IsValid() =>
+        !Enabled
+        || (!string.IsNullOrWhiteSpace(Host)
+            && Port is > 0 and < 65536
+            && !string.IsNullOrWhiteSpace(VirtualHost)
+            && !string.IsNullOrWhiteSpace(UserName)
+            && !string.IsNullOrEmpty(Password)
+            && Prefetch is >= 10 and <= 50
+            && Queues.Length > 0
+            && Queues.All(q => q.StartsWith("billing.", StringComparison.Ordinal)));
+}

@@ -1,91 +1,192 @@
-using System.Security.Claims;
-using Atoo.Billing.Api.Security;
+using System.Net;
+using Atoo.Billing.Tests.Endpoints;
 using Atoo.Billing.Tests.Support;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Atoo.Billing.Tests.Security;
 
 /// <summary>
-/// Le voyageur, l'hôtel et les autres services ont chacun leur périmètre,
-/// étanche ; ATOO n'a aucun accès ici (ses agents n'ont pas à lire l'argent
-/// des hôtels).
+/// Les droits du personnel : le jeton dit QUI est l'employé, la copie locale
+/// des droits dit ce qu'il peut faire, et dans QUEL hôtel. Ces tests passent
+/// par une vraie route et une vraie base.
 /// </summary>
-public sealed class PolicyTests(BillingApiFactory factory) : IClassFixture<BillingApiFactory>
+[Collection(PostgresTestGroup.Name)]
+public sealed class PolicyTests(PostgresFixture database)
 {
-    private async Task<bool> Allows(string policy, params Claim[] claims)
+    private static readonly string FolioUrl = $"{BillingScenario.Prefix}/hotel/invoices";
+    private static readonly string ManagerUrl = $"{BillingScenario.Prefix}/hotel/adjustments";
+
+    private static async Task<HttpResponseMessage> Get(HttpClient client, string url, string? hotel)
     {
-        var authorization = factory.Services.GetRequiredService<IAuthorizationService>();
-        var user = new ClaimsPrincipal(new ClaimsIdentity(claims, authenticationType: "test"));
-        return (await authorization.AuthorizeAsync(user, resource: null, policy)).Succeeded;
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (hotel is not null)
+        {
+            request.Headers.Add("X-Establishment-Id", hotel);
+        }
+        return await client.SendAsync(request);
     }
 
-    private static Claim Type(string principalType) => new(AtooClaims.PrincipalType, principalType);
+    private static HttpClient Staff(BillingApi api, Guid subject) => api.ClientFor(TestTokens.Employee(hotelPublicId: null, subject: subject.ToString()));
 
-    private static readonly Claim Hotel = new(AtooClaims.EstablishmentPublicId, TestTokens.HotelPublicId);
+    [Fact]
+    public async Task Avec_le_droit_sur_l_hotel_de_l_en_tete_l_employe_entre()
+    {
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(hotel, person, ["billing.collect"]);
 
-    private static Claim Permission(string permission) => new(AtooClaims.Permissions, permission);
+        Assert.Equal(HttpStatusCode.OK, (await Get(Staff(api, person), FolioUrl, hotel.ToString())).StatusCode);
+    }
 
     [Theory]
-    [InlineData(AtooPolicies.BillingCollect, AtooPermissions.BillingCollect)]
-    [InlineData(AtooPolicies.BillingAdjust, AtooPermissions.BillingAdjust)]
-    public async Task L_hotel_exige_un_hotel_ET_la_permission(string policy, string permission)
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("7")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    public async Task Sans_hotel_lisible_dans_l_en_tete_l_employe_est_refuse(string? header)
     {
-        Assert.True(await Allows(policy, Type(PrincipalTypes.Employee), Hotel, Permission(permission)));
+        using var api = new BillingApi(database);
+        var person = Guid.NewGuid();
+        await api.GrantAsync(Guid.NewGuid(), person, ["billing.collect"]);
 
-        // Sans la permission (une femme de chambre, par exemple).
-        Assert.False(await Allows(policy, Type(PrincipalTypes.Employee), Hotel, Permission("stay.requests")));
-
-        // Sans hôtel (compte tout juste inscrit) : au nom de quel hôtel ?
-        Assert.False(await Allows(policy, Type(PrincipalTypes.Employee), Permission(permission)));
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(Staff(api, person), FolioUrl, header)).StatusCode);
     }
 
     [Fact]
-    public async Task Encaisser_ne_donne_pas_le_droit_de_corriger()
+    public async Task Un_employe_qui_met_l_hotel_d_un_autre_dans_l_en_tete_est_refuse()
+    {
+        using var api = new BillingApi(database);
+        var (mine, theirs, person) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(mine, person, ["billing.collect", "billing.adjust"]);
+
+        var response = await Get(Staff(api, person), FolioUrl, theirs.ToString());
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("ESTABLISHMENT_ACCESS_DENIED", await response.ProblemCodeAsync());
+    }
+
+    [Fact]
+    public async Task Sans_droits_connus_pour_lui_l_employe_est_refuse()
+    {
+        // Le message de droits n'est pas (encore) arrivé : fermé par défaut.
+        using var api = new BillingApi(database);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(Staff(api, Guid.NewGuid()), FolioUrl, Guid.NewGuid().ToString())).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sans_la_permission_l_employe_est_refuse()
+    {
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(hotel, person, ["stay.requests", "rooms.view"]);
+
+        var response = await Get(Staff(api, person), FolioUrl, hotel.ToString());
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("INSUFFICIENT_PERMISSION", await response.ProblemCodeAsync());
+    }
+
+    [Fact]
+    public async Task Encaisser_ne_donne_pas_le_droit_de_decider_des_corrections()
     {
         // La caisse et la décision sont deux droits distincts : c'est ce qui
         // rend la règle des quatre yeux possible.
-        Assert.False(await Allows(AtooPolicies.BillingAdjust,
-            Type(PrincipalTypes.Employee), Hotel, Permission(AtooPermissions.BillingCollect)));
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(hotel, person, ["billing.collect"]);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(Staff(api, person), ManagerUrl, hotel.ToString())).StatusCode);
     }
 
     [Fact]
-    public async Task Le_proprietaire_a_les_permissions_sans_qu_elles_soient_ecrites()
+    public async Task Le_proprietaire_a_toutes_les_permissions_sans_qu_elles_soient_ecrites()
     {
-        var owner = new Claim(AtooClaims.IsOwner, "true");
-        Assert.True(await Allows(AtooPolicies.BillingCollect, Type(PrincipalTypes.Employee), Hotel, owner));
-        Assert.True(await Allows(AtooPolicies.BillingAdjust, Type(PrincipalTypes.Employee), Hotel, owner));
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(hotel, person, [], isOwner: true);
+
+        Assert.Equal(HttpStatusCode.OK, (await Get(Staff(api, person), FolioUrl, hotel.ToString())).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Get(Staff(api, person), ManagerUrl, hotel.ToString())).StatusCode);
     }
 
     [Fact]
-    public async Task Un_identifiant_d_hotel_qui_n_est_pas_un_UUID_est_refuse()
+    public async Task Un_acces_retire_ferme_la_porte_tout_de_suite()
     {
-        Assert.False(await Allows(AtooPolicies.BillingCollect,
-            Type(PrincipalTypes.Employee), new Claim(AtooClaims.EstablishmentPublicId, "7"), Permission(AtooPermissions.BillingCollect)));
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(hotel, person, ["billing.collect"], isOwner: true, revision: 1);
+        using var client = Staff(api, person);
+        Assert.Equal(HttpStatusCode.OK, (await Get(client, FolioUrl, hotel.ToString())).StatusCode);
+
+        await api.GrantAsync(hotel, person, ["billing.collect"], isOwner: true, revoked: true, revision: 2);
+
+        // Même jeton, toujours valide : c'est la copie des droits qui décide.
+        var response = await Get(client, FolioUrl, hotel.ToString());
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("ESTABLISHMENT_ACCESS_DENIED", await response.ProblemCodeAsync());
     }
 
     [Fact]
-    public async Task Un_voyageur_n_entre_que_dans_le_perimetre_voyageur()
+    public async Task Un_ancien_message_arrive_en_retard_ne_rend_pas_des_droits_retires()
     {
-        Assert.True(await Allows(AtooPolicies.Client, Type(PrincipalTypes.Client)));
-        // Même avec des claims d'employé ajoutés à la main : c'est le type qui compte.
-        Assert.False(await Allows(AtooPolicies.BillingCollect,
-            Type(PrincipalTypes.Client), Hotel, Permission(AtooPermissions.BillingCollect)));
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(hotel, person, ["billing.collect"], revoked: true, revision: 5);
+
+        // Révision 4, plus ancienne, qui donnait des droits : ignorée.
+        var applied = await api.GrantAsync(hotel, person, ["billing.collect", "billing.adjust"], isOwner: true, revision: 4);
+
+        Assert.False(applied);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(Staff(api, person), FolioUrl, hotel.ToString())).StatusCode);
     }
 
     [Fact]
-    public async Task Un_employe_n_entre_pas_dans_le_perimetre_voyageur()
+    public async Task Le_meme_message_recu_deux_fois_ne_change_rien()
     {
-        Assert.False(await Allows(AtooPolicies.Client, Type(PrincipalTypes.Employee), Hotel));
+        using var api = new BillingApi(database);
+        var (hotel, person) = (Guid.NewGuid(), Guid.NewGuid());
+
+        Assert.True(await api.GrantAsync(hotel, person, ["billing.collect"], revision: 3));
+        Assert.False(await api.GrantAsync(hotel, person, ["billing.collect"], revision: 3));
     }
 
     [Fact]
-    public async Task Un_agent_ATOO_n_a_acces_a_rien_ici()
+    public async Task Les_droits_d_un_hotel_ne_valent_pas_pour_un_autre()
     {
-        Assert.False(await Allows(AtooPolicies.BillingCollect,
-            Type(PrincipalTypes.Backoffice), Hotel, Permission(AtooPermissions.BillingCollect)));
-        Assert.False(await Allows(AtooPolicies.BillingAdjust,
-            Type(PrincipalTypes.Backoffice), Hotel, Permission(AtooPermissions.BillingAdjust)));
-        Assert.False(await Allows(AtooPolicies.Client, Type(PrincipalTypes.Backoffice)));
+        // Même personne, deux hôtels : gérant dans l'un, rien dans l'autre.
+        using var api = new BillingApi(database);
+        var (first, second, person) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await api.GrantAsync(first, person, ["billing.collect", "billing.adjust"]);
+        await api.GrantAsync(second, person, ["rooms.view"]);
+        using var client = Staff(api, person);
+
+        Assert.Equal(HttpStatusCode.OK, (await Get(client, ManagerUrl, first.ToString())).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(client, ManagerUrl, second.ToString())).StatusCode);
+    }
+
+    [Fact]
+    public async Task Un_voyageur_n_entre_pas_chez_l_hotel_meme_avec_l_en_tete()
+    {
+        using var api = new BillingApi(database);
+        using var guest = api.ClientFor(TestTokens.Client());
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(guest, FolioUrl, TestTokens.HotelPublicId)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Un_service_n_agit_pas_comme_un_employe()
+    {
+        using var api = new BillingApi(database);
+        using var service = api.ServiceClient(TestTokens.Service("sejour-service"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(service, FolioUrl, TestTokens.HotelPublicId)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Un_message_de_droits_incoherent_est_refuse_net()
+    {
+        using var api = new BillingApi(database);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => api.GrantAsync(Guid.Empty, Guid.NewGuid(), ["billing.collect"]));
+        await Assert.ThrowsAsync<ArgumentException>(() => api.GrantAsync(Guid.NewGuid(), Guid.NewGuid(), ["billing.collect"], revision: -1));
+        await Assert.ThrowsAsync<ArgumentException>(() => api.GrantAsync(Guid.NewGuid(), Guid.NewGuid(), [new string('x', 101)]));
     }
 }

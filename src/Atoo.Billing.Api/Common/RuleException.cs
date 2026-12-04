@@ -12,12 +12,8 @@ public enum RuleCode
 
     // Saisie.
     InvalidAmount,
-    InvalidMethod,
     ReasonRequired,
     TextTooLong,
-
-    /// <summary>Encaissement sans en-tête <c>Idempotency-Key</c> (un UUID).</summary>
-    IdempotencyKeyRequired,
 
     // Introuvables : volontairement indistincts de « ce n'est pas à vous ».
     // Répondre « existe mais interdit » apprendrait à un curieux qu'une
@@ -29,8 +25,8 @@ public enum RuleCode
     /// <summary>Le compte est facturé : plus rien ne s'y ajoute avant un avoir.</summary>
     FolioClosed,
 
-    /// <summary>Encaissement au comptoir supérieur au reste dû.</summary>
-    AmountExceedsBalance,
+    /// <summary>Le séjour est annulé : aucun service ne s'y ajoute.</summary>
+    StayCancelled,
 
     /// <summary>Facture impossible : il reste quelque chose à payer (ou à rendre).</summary>
     BalanceNotSettled,
@@ -50,7 +46,7 @@ public enum RuleCode
     /// <summary>Un avoir a déjà annulé cette facture.</summary>
     InvoiceAlreadyCancelled,
 
-    /// <summary>Même clé d'idempotence (ou même identifiant de paiement) pour une opération différente.</summary>
+    /// <summary>Même identifiant d'origine (service livré) pour une opération différente.</summary>
     IdempotencyConflict,
 
     /// <summary>
@@ -59,16 +55,14 @@ public enum RuleCode
     /// </summary>
     ConcurrentUpdate,
 
-    /// <summary>Limite générale de requêtes dépassée.</summary>
-    TooManyRequests,
+    /// <summary>Limite générale de requêtes dépassée (même code que l'ancien backend).</summary>
+    ApiRateLimitExceeded,
 
-    /// <summary>Le service Réservation ne répond pas : réessayer plus tard.</summary>
-    ReservationServiceUnavailable,
 }
 
 /// <summary>
 /// Levée par le domaine quand une action est refusée par une règle métier.
-/// La couche HTTP la traduit en réponse <c>problem+json</c> avec son code.
+/// La couche HTTP la traduit en réponse au format commun, avec son code.
 /// </summary>
 public sealed class RuleException : Exception
 {

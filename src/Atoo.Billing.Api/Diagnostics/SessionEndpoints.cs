@@ -13,16 +13,19 @@ namespace Atoo.Billing.Api.Diagnostics;
 /// </remarks>
 public static class SessionEndpoints
 {
-    public sealed record SessionResponse(string PrincipalType, string Subject, string? EstablishmentId);
+    /// <param name="Kind">GUEST, STAFF ou SERVICE.</param>
+    /// <param name="Subject">Identifiant Keycloak de l'appelant.</param>
+    /// <param name="Service">Client Keycloak, pour un service seulement.</param>
+    public sealed record SessionResponse(string Kind, string Subject, string? Service);
 
     public static IEndpointRouteBuilder MapSessionEndpoints(this IEndpointRouteBuilder routes)
     {
-        // Pas de politique précise : la politique par défaut (jeton valide,
-        // quel que soit le porteur) s'applique.
+        // Pas de politique précise : la politique par défaut (jeton valide et
+        // admis ici, quel que soit l'appelant) s'applique.
         routes.MapGet("/api/v1/billing/session", (ClaimsPrincipal user) => new SessionResponse(
-            user.FindFirstValue(AtooClaims.PrincipalType)!,
+            CallerIdentity.Kind(user)!,
             user.FindFirstValue(AtooClaims.Subject)!,
-            user.FindFirstValue(AtooClaims.EstablishmentPublicId)));
+            CallerIdentity.ServiceName(user)));
 
         return routes;
     }

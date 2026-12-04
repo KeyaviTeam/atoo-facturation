@@ -20,7 +20,7 @@ public sealed class FolioFlowTests(PostgresFixture database)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var folio = await response.ReadAsync<FolioView>();
         Assert.Equal((FolioStatus.Open, "XOF", 100_000L, 0L, 100_000L), (folio.Status, folio.Currency, folio.TotalCharges, folio.TotalPaid, folio.BalanceDue));
-        Assert.True(folio.UpToDate);
+        Assert.Equal(StayStatus.Confirmed, folio.StayStatus);
         var stay = Assert.Single(folio.Entries);
         Assert.Equal(EntryKind.Stay, stay.Kind);
     }
@@ -29,7 +29,7 @@ public sealed class FolioFlowTests(PostgresFixture database)
     public async Task Les_enumerations_s_ecrivent_en_majuscules_dans_le_JSON()
     {
         using var s = new BillingScenario(database);
-        (await s.CounterPay(1_000, "MOBILE_MONEY")).EnsureSuccessStatusCode();
+        await s.CounterPay(1_000, CounterMethod.MobileMoney);
 
         var json = await (await s.HotelFolio()).Content.ReadAsStringAsync();
 
@@ -37,6 +37,7 @@ public sealed class FolioFlowTests(PostgresFixture database)
         Assert.Contains("\"kind\":\"PAYMENT\"", json, StringComparison.Ordinal);
         Assert.Contains("\"channel\":\"COUNTER\"", json, StringComparison.Ordinal);
         Assert.Contains("\"method\":\"MOBILE_MONEY\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"stayStatus\":\"CONFIRMED\"", json, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -50,18 +51,6 @@ public sealed class FolioFlowTests(PostgresFixture database)
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal("STAY_NOT_FOUND", await response.ProblemCodeAsync());
-    }
-
-    [Fact]
-    public async Task Un_etranger_ne_peut_pas_ouvrir_le_compte_d_un_sejour_qui_n_en_a_pas_encore()
-    {
-        using var s = new BillingScenario(database);
-        using var stranger = s.Api.ClientFor(TestTokens.Client(Guid.NewGuid().ToString()));
-
-        Assert.Equal(HttpStatusCode.NotFound, (await s.GuestFolio(stranger)).StatusCode);
-
-        // Et le compte n'a pas été créé au passage : le vrai voyageur l'ouvre normalement.
-        Assert.Equal(HttpStatusCode.OK, (await s.GuestFolio()).StatusCode);
     }
 
     [Fact]
@@ -90,7 +79,7 @@ public sealed class FolioFlowTests(PostgresFixture database)
     public async Task La_reference_se_lit_sans_tenir_compte_de_la_casse()
     {
         using var s = new BillingScenario(database);
-        (await s.CounterPay(1_000)).EnsureSuccessStatusCode();
+        await s.CounterPay(1_000);
 
         var folio = await (await s.GuestFolio(reference: s.Reference.ToLowerInvariant())).ReadAsync<FolioView>();
 
@@ -98,235 +87,64 @@ public sealed class FolioFlowTests(PostgresFixture database)
     }
 
     [Fact]
-    public async Task Une_prolongation_ajoute_l_ecart_une_seule_fois()
+    public async Task Le_compte_suit_les_etapes_du_sejour()
     {
         using var s = new BillingScenario(database);
-        (await s.GuestFolio()).EnsureSuccessStatusCode();
-        s.Api.Stays.Update(s.Reference, stay => stay with { TotalAmount = 150_000, StayTo = stay.StayTo.AddDays(1) });
 
-        await s.GuestFolio();
-        var folio = await (await s.GuestFolio()).ReadAsync<FolioView>();
+        await s.CheckIn();
+        Assert.Equal(StayStatus.CheckedIn, (await s.HotelFolioViewAsync()).StayStatus);
 
-        Assert.Equal([100_000, 50_000], folio.Entries.Select(e => e.Amount));
-        Assert.Equal(new DateOnly(2026, 12, 6), folio.StayTo);
-    }
-
-    /// <summary>
-    /// Réservation dit soudain que le séjour est à quelqu'un d'autre : on ne
-    /// devine pas qui croire. Ni l'ancien ni le nouveau voyageur ne voient le
-    /// compte, et l'hôtel comme les services sont arrêtés (rien ne s'inscrit)
-    /// jusqu'à ce que l'équipe tranche.
-    /// </summary>
-    [Fact]
-    public async Task Un_sejour_qui_change_de_voyageur_bloque_le_compte()
-    {
-        using var s = new BillingScenario(database);
-        (await s.GuestFolio()).EnsureSuccessStatusCode();
-        (await s.OnlinePay(20_000)).EnsureSuccessStatusCode();
-        var newcomer = Guid.NewGuid();
-        s.Api.Stays.Update(s.Reference, stay => stay with { GuestId = newcomer });
-        using var newGuest = s.Api.ClientFor(TestTokens.Client(subject: newcomer.ToString()));
-
-        var byHotel = await s.HotelFolio();
-        var payment = await s.OnlinePay(5_000);
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, byHotel.StatusCode);
-        Assert.Equal("RESERVATION_SERVICE_UNAVAILABLE", await byHotel.ProblemCodeAsync());
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, payment.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await s.GuestFolio(newGuest)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await s.GuestFolio()).StatusCode);
-
-        // Une fois Réservation corrigée, le compte n'a pas bougé.
-        s.Api.Stays.Update(s.Reference, stay => stay with { GuestId = s.Stay.GuestId });
-        Assert.Equal(80_000, (await s.HotelFolioViewAsync()).BalanceDue);
+        await s.CheckOut();
+        Assert.Equal(StayStatus.CheckedOut, (await s.HotelFolioViewAsync()).StayStatus);
     }
 
     [Fact]
-    public async Task Reservation_en_panne_le_compte_reste_lisible_et_le_dit()
+    public async Task Une_reservation_sans_compte_voyageur_n_est_lisible_que_par_l_hotel()
     {
+        // Réservation prise par téléphone : aucun voyageur connecté ne peut
+        // revendiquer ce compte, pas même celui des tests.
         using var s = new BillingScenario(database);
-        (await s.GuestFolio()).EnsureSuccessStatusCode();
-        s.Api.Stays.IsDown = true;
+        var walkIn = TestStays.Stay(withoutAccount: true);
+        await s.Api.PublishAsync("reservation.confirmed", TestMessages.Confirmed(walkIn));
 
-        var folio = await (await s.GuestFolio()).ReadAsync<FolioView>();
-        Assert.False(folio.UpToDate);
-        Assert.Equal(100_000, folio.BalanceDue);
-
-        // On peut encore encaisser sur le dernier prix connu.
-        Assert.Equal(HttpStatusCode.Created, (await s.CounterPay(10_000)).StatusCode);
-    }
-
-    /// <summary>
-    /// Réservation en panne : la seule barrière est le propriétaire enregistré
-    /// sur le compte. Un autre voyageur ou un autre hôtel ne doit pas lire la
-    /// copie gardée, ni encaisser dessus.
-    /// </summary>
-    [Fact]
-    public async Task Reservation_en_panne_le_compte_garde_reste_cloisonne()
-    {
-        using var s = new BillingScenario(database);
-        (await s.GuestFolio()).EnsureSuccessStatusCode();
-        s.Api.Stays.IsDown = true;
-        using var otherGuest = s.Api.ClientFor(TestTokens.Client(subject: Guid.NewGuid().ToString()));
-        using var otherHotel = s.Api.ClientFor(TestTokens.Employee(hotelPublicId: Guid.NewGuid().ToString(), permissions: TestTokens.Receptionist));
-
-        var byGuest = await s.GuestFolio(otherGuest);
-        var byHotel = await s.HotelFolio(otherHotel);
-        var payment = await s.CounterPay(10_000, who: otherHotel);
-
-        Assert.Equal(HttpStatusCode.NotFound, byGuest.StatusCode);
-        Assert.Equal("STAY_NOT_FOUND", await byGuest.ProblemCodeAsync());
-        Assert.Equal(HttpStatusCode.NotFound, byHotel.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, payment.StatusCode);
-        Assert.Equal(100_000, (await s.HotelFolioViewAsync()).BalanceDue);
+        Assert.Equal(HttpStatusCode.NotFound, (await s.GuestFolio(reference: walkIn.Reference)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await s.HotelFolio(reference: walkIn.Reference)).StatusCode);
     }
 
     [Fact]
-    public async Task Reservation_en_panne_un_compte_jamais_ouvert_ne_peut_pas_l_etre()
+    public async Task L_hotel_voit_la_reference_du_paiement_le_voyageur_non()
     {
         using var s = new BillingScenario(database);
-        s.Api.Stays.IsDown = true;
-
-        var response = await s.GuestFolio();
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        Assert.Equal("RESERVATION_SERVICE_UNAVAILABLE", await response.ProblemCodeAsync());
-    }
-
-    [Fact]
-    public async Task L_hotel_voit_qui_a_encaisse_le_voyageur_non()
-    {
-        using var s = new BillingScenario(database);
-        (await s.CounterPay(5_000, "CARD", reference: "TPE-0042")).EnsureSuccessStatusCode();
+        await s.CounterPay(5_000, CounterMethod.Card, receipt: "TPE-0042");
 
         var hotel = (await s.HotelFolioViewAsync()).Entries.Single(e => e.Kind == EntryKind.Payment);
         var guest = (await (await s.GuestFolio()).ReadAsync<FolioView>()).Entries.Single(e => e.Kind == EntryKind.Payment);
 
-        Assert.Equal(Guid.Parse(TestTokens.EmployeeSubject), hotel.RecordedBy);
-        Assert.Equal("TPE-0042", hotel.ExternalReference);
-        Assert.Null(guest.RecordedBy);
+        Assert.Equal((PaymentChannel.Counter, "CARD", "TPE-0042"), (hotel.Channel, hotel.Method, hotel.ExternalReference));
+        Assert.Equal("Encaissement à la réception (Carte bancaire)", hotel.Description);
         Assert.Null(guest.ExternalReference);
     }
 
     [Fact]
-    public async Task Un_encaissement_exige_une_cle_d_idempotence()
+    public async Task L_hotel_n_encaisse_plus_ici_la_caisse_passe_par_Paiement()
     {
+        // L'ancienne route de caisse n'existe plus : un encaissement passe
+        // par paiement-service, qui l'annonce par message.
         using var s = new BillingScenario(database);
 
         var response = await s.Receptionist.PostAsJsonAsync(
             $"{BillingScenario.Prefix}/hotel/stays/{s.Reference}/payments", new { method = "CASH", amount = 1_000 });
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("IDEMPOTENCY_KEY_REQUIRED", await response.ProblemCodeAsync());
-    }
-
-    [Fact]
-    public async Task Un_encaissement_rejoue_avec_la_meme_cle_ne_compte_qu_une_fois()
-    {
-        using var s = new BillingScenario(database);
-        var key = Guid.NewGuid();
-
-        var first = await s.CounterPay(30_000, key: key);
-        var again = await s.CounterPay(30_000, key: key);
-
-        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
-        Assert.Equal(70_000, (await again.ReadAsync<FolioView>()).BalanceDue);
-    }
-
-    [Fact]
-    public async Task La_meme_cle_pour_un_autre_montant_est_refusee()
-    {
-        using var s = new BillingScenario(database);
-        var key = Guid.NewGuid();
-        (await s.CounterPay(30_000, key: key)).EnsureSuccessStatusCode();
-
-        var response = await s.CounterPay(40_000, key: key);
-
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal("IDEMPOTENCY_CONFLICT", await response.ProblemCodeAsync());
-        Assert.Equal(70_000, (await s.HotelFolioViewAsync()).BalanceDue);
-    }
-
-    [Fact]
-    public async Task Une_cle_deja_utilisee_sur_un_autre_sejour_est_refusee()
-    {
-        using var s = new BillingScenario(database);
-        using var other = new BillingScenario(database);
-        var key = Guid.NewGuid();
-        (await s.CounterPay(10_000, key: key)).EnsureSuccessStatusCode();
-
-        var response = await other.CounterPay(10_000, key: key);
-
-        Assert.Equal("IDEMPOTENCY_CONFLICT", await response.ProblemCodeAsync());
-    }
-
-    [Fact]
-    public async Task On_n_encaisse_pas_plus_que_le_reste_du()
-    {
-        using var s = new BillingScenario(database);
-
-        var response = await s.CounterPay(100_001);
-
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal("AMOUNT_EXCEEDS_BALANCE", await response.ProblemCodeAsync());
-    }
-
-    [Fact]
-    public async Task Deux_caissiers_au_meme_instant_ne_font_jamais_depasser_le_du()
-    {
-        using var s = new BillingScenario(database);
-        (await s.HotelFolio()).EnsureSuccessStatusCode();
-
-        // Trois encaissements de 40 000 sur 100 000 dus, envoyés ensemble :
-        // deux passent, le troisième voit le reste dû à jour et est refusé.
-        var responses = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => s.CounterPay(40_000)));
-
-        Assert.Equal(2, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
-        var refused = Assert.Single(responses, r => r.StatusCode != HttpStatusCode.Created);
-        Assert.Equal("AMOUNT_EXCEEDS_BALANCE", await refused.ProblemCodeAsync());
-        Assert.Equal(20_000, (await s.HotelFolioViewAsync()).BalanceDue);
-    }
-
-    [Theory]
-    [InlineData("CHEQUE", 1_000L, "INVALID_METHOD")]
-    [InlineData("CASH", 0L, "INVALID_AMOUNT")]
-    [InlineData("CASH", -500L, "INVALID_AMOUNT")]
-    public async Task Une_saisie_de_caisse_invalide_est_refusee_sans_appeler_Reservation(string method, long amount, string code)
-    {
-        using var s = new BillingScenario(database);
-
-        var response = await s.CounterPay(amount, method);
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(code, await response.ProblemCodeAsync());
-        Assert.Equal(0, s.Api.Stays.Calls);
-    }
-
-    [Fact]
-    public async Task Un_montant_a_virgule_est_refuse()
-    {
-        using var s = new BillingScenario(database);
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{BillingScenario.Prefix}/hotel/stays/{s.Reference}/payments")
-        {
-            Content = new StringContent("""{"method":"CASH","amount":1000.5}""", System.Text.Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
-
-        var response = await s.Receptionist.SendAsync(request);
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal(100_000, (await s.HotelFolioViewAsync()).BalanceDue);
     }
 
     [Fact]
-    public async Task Un_voyageur_ne_peut_pas_encaisser_ni_un_employe_sans_permission()
+    public async Task Un_employe_sans_permission_ne_voit_pas_le_compte()
     {
         using var s = new BillingScenario(database);
         using var housekeeping = s.Api.ClientFor(TestTokens.Employee(permissions: ["stay.requests"]));
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await s.CounterPay(1_000, who: s.Guest)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await s.CounterPay(1_000, who: housekeeping)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await s.HotelFolio(housekeeping)).StatusCode);
     }
 }

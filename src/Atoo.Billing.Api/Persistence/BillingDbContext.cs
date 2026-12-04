@@ -22,6 +22,10 @@ public sealed class BillingDbContext(DbContextOptions<BillingDbContext> options)
     public DbSet<AdjustmentRequest> AdjustmentRequests => Set<AdjustmentRequest>();
     public DbSet<Invoice> Invoices => Set<Invoice>();
     public DbSet<DocumentSequence> DocumentSequences => Set<DocumentSequence>();
+    public DbSet<StaffAccess> StaffAccess => Set<StaffAccess>();
+    public DbSet<EarlyMovement> EarlyMovements => Set<EarlyMovement>();
+    public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
+    public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -39,6 +43,8 @@ public sealed class BillingDbContext(DbContextOptions<BillingDbContext> options)
         configurationBuilder.Properties<PaymentChannel>().HaveConversion<string>().HaveMaxLength(20);
         configurationBuilder.Properties<AdjustmentStatus>().HaveConversion<string>().HaveMaxLength(20);
         configurationBuilder.Properties<InvoiceStatus>().HaveConversion<string>().HaveMaxLength(20);
+        configurationBuilder.Properties<StayStatus>().HaveConversion<string>().HaveMaxLength(20);
+        configurationBuilder.Properties<CounterMethod>().HaveConversion<string>().HaveMaxLength(20);
     }
 }
 
@@ -66,6 +72,8 @@ internal sealed class FolioConfiguration : IEntityTypeConfiguration<Folio>
         folio.Property(f => f.Id).ValueGeneratedNever();
         folio.Property(f => f.ReservationReference).HasMaxLength(64);
         folio.Property(f => f.GuestName).HasMaxLength(BillingRules.PayerNameMaxLength);
+        folio.Property(f => f.GuestEmail).HasMaxLength(BillingRules.EmailMaxLength);
+        folio.Property(f => f.GuestPhone).HasMaxLength(BillingRules.PhoneMaxLength);
         folio.Property(f => f.EstablishmentName).HasMaxLength(BillingRules.PayerNameMaxLength);
 
         // Colonne système « xmin » de PostgreSQL : elle change à chaque
@@ -73,8 +81,10 @@ internal sealed class FolioConfiguration : IEntityTypeConfiguration<Folio>
         // rejoué sur le compte à jour (voir ConflictRetry).
         folio.Property(f => f.Version).IsRowVersion();
 
-        // Un seul compte par réservation, même si deux premières lectures
-        // arrivent au même instant : la base le GARANTIT.
+        // Un seul compte par réservation, même si deux confirmations arrivent
+        // au même instant : la base le GARANTIT. La référence lisible aussi
+        // est unique : les routes la prennent pour désigner le compte.
+        folio.HasIndex(f => f.ReservationId).IsUnique();
         folio.HasIndex(f => f.ReservationReference).IsUnique();
 
         folio.HasMany(f => f.Entries).WithOne().HasForeignKey(e => e.FolioId).OnDelete(DeleteBehavior.Restrict);
@@ -111,9 +121,9 @@ internal sealed class FolioEntryConfiguration : IEntityTypeConfiguration<FolioEn
         entry.Property(e => e.ExternalReference).HasMaxLength(BillingRules.ExternalReferenceMaxLength);
         entry.Ignore(e => e.IsCharge);
 
-        // Le même paiement, le même service ou le même encaissement ne
-        // s'inscrit qu'UNE fois dans toute la base, même envoyé deux fois au
-        // même instant. Les nuits n'ont pas de source : elles sont hors index.
+        // Le même paiement, le même remboursement, le même service ou la même
+        // annulation ne s'inscrit qu'UNE fois dans toute la base, même envoyé
+        // deux fois au même instant.
         entry.HasIndex(e => e.SourceKey).IsUnique().HasFilter("source_key IS NOT NULL");
         // Un rang par ligne et par compte : deux écritures simultanées qui
         // voudraient le même rang sont départagées par la base.
@@ -144,7 +154,9 @@ internal sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
 {
     public void Configure(EntityTypeBuilder<Invoice> invoice)
     {
-        invoice.ToTable("invoice");
+        // Un avoir a toujours les deux : son numéro et son identifiant de document.
+        invoice.ToTable("invoice", t => t.HasCheckConstraint(
+            "ck_invoice_credit_note", "(credit_note_id IS NULL) = (credit_note_number IS NULL)"));
         invoice.HasKey(i => i.Id);
         invoice.Property(i => i.Id).ValueGeneratedNever();
         invoice.Property(i => i.ReservationReference).HasMaxLength(64);
@@ -162,6 +174,8 @@ internal sealed class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
         // Un numéro n'est attribué qu'une fois par hôtel, facture comme avoir.
         invoice.HasIndex(i => new { i.EstablishmentId, i.Number }).IsUnique();
         invoice.HasIndex(i => new { i.EstablishmentId, i.CreditNoteNumber }).IsUnique().HasFilter("credit_note_number IS NOT NULL");
+        // Le PDF d'un avoir est retrouvé par cet identifiant.
+        invoice.HasIndex(i => i.CreditNoteId).IsUnique().HasFilter("credit_note_id IS NOT NULL");
 
         // Une seule facture valable à la fois par séjour.
         invoice.HasIndex(i => i.FolioId).IsUnique().HasFilter("status = 'Issued'");
@@ -187,5 +201,64 @@ internal sealed class DocumentSequenceConfiguration : IEntityTypeConfiguration<D
         sequence.ToTable("document_sequence", t => t.HasCheckConstraint("ck_document_sequence_positive", "last_number > 0"));
         sequence.HasKey(s => new { s.EstablishmentId, s.Kind });
         sequence.Property(s => s.Kind).HasMaxLength(20);
+    }
+}
+
+internal sealed class StaffAccessConfiguration : IEntityTypeConfiguration<StaffAccess>
+{
+    public void Configure(EntityTypeBuilder<StaffAccess> access)
+    {
+        access.ToTable("staff_access", t => t.HasCheckConstraint("ck_staff_access_revision", "revision >= 0"));
+
+        // Une seule ligne par (hôtel, personne) : la mise à jour se fait en
+        // une instruction atomique (voir StaffAccessService).
+        access.HasKey(a => new { a.EstablishmentId, a.Subject });
+        access.Property(a => a.Permissions).HasColumnType("text[]");
+    }
+}
+
+internal sealed class EarlyMovementConfiguration : IEntityTypeConfiguration<EarlyMovement>
+{
+    public void Configure(EntityTypeBuilder<EarlyMovement> movement)
+    {
+        movement.ToTable("early_movement", t =>
+            t.HasCheckConstraint("ck_early_movement_amount", $"amount > 0 AND amount <= {BillingRules.MaxAmount}"));
+        movement.HasKey(m => m.Id);
+        movement.Property(m => m.Id).ValueGeneratedNever();
+        movement.Property(m => m.SourceKey).HasMaxLength(80);
+        movement.Property(m => m.Provider).HasMaxLength(30);
+        movement.Property(m => m.ProviderReference).HasMaxLength(BillingRules.ExternalReferenceMaxLength);
+        movement.Property(m => m.Reference).HasMaxLength(64);
+
+        // Le même paiement n'attend qu'une fois.
+        movement.HasIndex(m => m.SourceKey).IsUnique();
+        // Retrouvés à la confirmation de leur réservation.
+        movement.HasIndex(m => m.ReservationId);
+    }
+}
+
+/// <summary>
+/// Les messages déjà traités (règle commune « ignorer les doublons »),
+/// notés dans la même transaction que leur traitement.
+/// </summary>
+public sealed class ProcessedMessage
+{
+    public Guid MessageId { get; private set; }
+
+    /// <summary>Ce qui a traité le message : ici, son type.</summary>
+    public string Handler { get; private set; } = string.Empty;
+
+    public DateTimeOffset ProcessedAt { get; private set; }
+}
+
+internal sealed class ProcessedMessageConfiguration : IEntityTypeConfiguration<ProcessedMessage>
+{
+    public void Configure(EntityTypeBuilder<ProcessedMessage> message)
+    {
+        // Même table que celle du guide RabbitMQ d'atoo-infra.
+        message.ToTable("processed_messages");
+        message.HasKey(m => new { m.MessageId, m.Handler });
+        message.Property(m => m.Handler).HasMaxLength(100);
+        message.Property(m => m.ProcessedAt).HasDefaultValueSql("now()");
     }
 }

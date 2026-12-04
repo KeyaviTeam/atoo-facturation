@@ -11,16 +11,13 @@ public sealed class ProblemCodeTests
     {
         { RuleCode.InvalidRequest, "INVALID_REQUEST", 400 },
         { RuleCode.InvalidAmount, "INVALID_AMOUNT", 400 },
-        { RuleCode.InvalidMethod, "INVALID_METHOD", 400 },
         { RuleCode.ReasonRequired, "REASON_REQUIRED", 400 },
         { RuleCode.TextTooLong, "TEXT_TOO_LONG", 400 },
-        { RuleCode.IdempotencyKeyRequired, "IDEMPOTENCY_KEY_REQUIRED", 400 },
         { RuleCode.SelfApprovalForbidden, "SELF_APPROVAL_FORBIDDEN", 403 },
         { RuleCode.StayNotFound, "STAY_NOT_FOUND", 404 },
         { RuleCode.AdjustmentNotFound, "ADJUSTMENT_NOT_FOUND", 404 },
         { RuleCode.InvoiceNotFound, "INVOICE_NOT_FOUND", 404 },
         { RuleCode.FolioClosed, "FOLIO_CLOSED", 409 },
-        { RuleCode.AmountExceedsBalance, "AMOUNT_EXCEEDS_BALANCE", 409 },
         { RuleCode.BalanceNotSettled, "BALANCE_NOT_SETTLED", 409 },
         { RuleCode.NothingToInvoice, "NOTHING_TO_INVOICE", 409 },
         { RuleCode.StayNotDeparted, "STAY_NOT_DEPARTED", 409 },
@@ -28,16 +25,16 @@ public sealed class ProblemCodeTests
         { RuleCode.InvoiceAlreadyCancelled, "INVOICE_ALREADY_CANCELLED", 409 },
         { RuleCode.IdempotencyConflict, "IDEMPOTENCY_CONFLICT", 409 },
         { RuleCode.ConcurrentUpdate, "CONCURRENT_UPDATE", 409 },
-        { RuleCode.TooManyRequests, "TOO_MANY_REQUESTS", 429 },
-        { RuleCode.ReservationServiceUnavailable, "RESERVATION_SERVICE_UNAVAILABLE", 503 },
+        { RuleCode.ApiRateLimitExceeded, "API_RATE_LIMIT_EXCEEDED", 429 },
+        { RuleCode.StayCancelled, "STAY_CANCELLED", 409 },
     };
 
     [Theory]
     [MemberData(nameof(Contract))]
     public void Chaque_regle_a_son_code_et_son_statut_HTTP(RuleCode rule, string code, int status)
     {
-        Assert.Equal(code, RuleProblemHandler.CodeOf(rule));
-        Assert.Equal(status, RuleProblemHandler.StatusOf(rule));
+        Assert.Equal(code, ApiExceptionHandler.CodeOf(rule));
+        Assert.Equal(status, ApiExceptionHandler.StatusOf(rule));
     }
 
     [Fact]

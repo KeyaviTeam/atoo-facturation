@@ -19,10 +19,13 @@ public static class AtooCors
             .WithOrigins(origins)
             // L'authentification passe par l'en-tête Authorization, pas par
             // des cookies : inutile (et risqué) d'autoriser les credentials.
-            // Idempotency-Key : envoyé par Business à chaque encaissement.
-            // La clé de service, elle, n'est JAMAIS autorisée depuis un
-            // navigateur : les routes internes ne servent qu'aux services.
-            .WithHeaders("Authorization", "Content-Type", "Idempotency-Key")
+            // X-Establishment-Id : l'hôtel choisi dans Atoo Business, sans
+            // lequel aucune route du personnel ne répond. X-Trace-Id :
+            // facultatif, pour suivre une requête de bout en bout.
+            .WithHeaders("Authorization", "Content-Type", "X-Establishment-Id", "X-Trace-Id")
+            // Lisibles par l'application : le numéro à citer au support, et
+            // l'attente demandée après une limite de requêtes, et le nom du PDF.
+            .WithExposedHeaders("X-Trace-Id", "Retry-After", "Content-Disposition")
             .WithMethods("GET", "POST")));
 
         return services;

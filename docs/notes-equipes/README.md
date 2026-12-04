@@ -4,36 +4,23 @@ Chaque note dit ce qu'une équipe doit faire pour que le service marche avec le
 reste d'Atoo. Le contrat complet est dans
 [../contrat-facturation.md](../contrat-facturation.md).
 
-| Équipe | Note | Bloquant ? |
-| --- | --- | --- |
-| Authentification (Spring) | [auth.md](auth.md) : permissions `billing.collect` et `billing.adjust` | oui, pour l'hôtel |
-| Réservation (Spring) | [reservation.md](reservation.md) : un point d'accès interne, une clé de service ; lire le reste dû ici | oui, pour tout |
-| Paiement | [paiement.md](paiement.md) : rapporter chaque paiement et chaque remboursement | oui, pour les paiements en ligne |
-| Services du séjour (C#) | [services-sejour.md](services-sejour.md) : rapporter chaque service livré | non, la caisse marche sans |
-| Application client (mobile) | [client-mobile.md](client-mobile.md) : « Mon compte », facture et PDF | oui, pour l'intégration |
-| Atoo Business (web) | [business-web.md](business-web.md) : caisse, corrections, factures, avoirs | oui, pour l'intégration |
-
-**Ordre conseillé**
-
-1. Auth et Réservation : le service ne fait rien sans eux.
-2. Paiement.
-3. Les deux applications.
-4. Services du séjour.
-
-En attendant, tout se teste sans Spring : voir le README, section « Tester en
-local sans Spring ».
+| Équipe | Note |
+| --- | --- |
+| Équipe Java : infra, Hébergement, Paiement, Notification | [alignement.md](alignement.md) : état de l'étape 1, les six vérifications communes, ce qu'on vous demande |
+| Application client (mobile) | [client-mobile.md](client-mobile.md) : « Mon séjour », facture et PDF |
+| Atoo Business (web) | [business-web.md](business-web.md) : compte du séjour, corrections, factures, avoirs, PDF |
+| Services du séjour (C#) | [services-sejour.md](services-sejour.md) : rapporter chaque service livré |
 
 **Ce qui vaut pour toutes les équipes**
 
-- Ce qui est déjà réglé avec Communication et Services du séjour vaut aussi
-  ici :
-  - même format de jeton ;
-  - `establishmentPublicId` dans le jeton employé ;
-  - `sub` au format UUID ;
-  - même secret de développement.
-- Les appels **entre services** passent par une **clé de service** (en-tête
-  `X-Atoo-Service-Key`), jamais par le jeton d'une personne :
-  - une clé par service appelant ;
-  - au moins 32 caractères aléatoires ;
-  - transmise par le coffre de secrets du déploiement, jamais par messagerie ni
-    dans un dépôt.
+- **Identité.** Jetons Keycloak (RS256) : realm `client` pour les voyageurs,
+  `business` pour le personnel et les comptes de service. L'hôtel d'un employé
+  vient de l'en-tête `X-Establishment-Id`, et ses droits de la copie locale
+  envoyée par Hébergement (`staff.access.updated`).
+- **Entre services.** Jeton Keycloak `client_credentials`, jamais le jeton
+  d'une personne. Les faits (réservations, paiements) arrivent par RabbitMQ ;
+  les factures partent par `invoice.generated`.
+- **Erreurs.** Corps commun à tous les services : réagir selon `code`, afficher
+  `message`, citer `traceId` au support.
+- **Trace.** Envoyer `X-Trace-Id` si vous en avez un : il revient dans la
+  réponse, dans les journaux et dans les messages publiés.

@@ -1,6 +1,13 @@
 # Contrat du service Facturation
 
-Préfixe de toutes les routes : `/api/v1/billing`. En local : `http://localhost:5082`.
+Préfixe de toutes les routes : `/api/v1/billing`. En local : `http://localhost:8085`.
+
+> **En cours de réalignement** sur l'architecture commune (étape 1). Déjà fait :
+> jetons Keycloak, en-tête `X-Establishment-Id` pour le personnel, routes
+> internes sous `/api/v1/internal/billing`, corps d'erreur commun,
+> `X-Trace-Id`, séjours, paiements et remboursements reçus par messages
+> RabbitMQ, plus d'encaissement ici (la caisse passe par Paiement), factures
+> et avoirs annoncés par `invoice.generated` et servis en PDF. Voir le README.
 
 ## Conventions
 
@@ -15,10 +22,18 @@ Préfixe de toutes les routes : `/api/v1/billing`. En local : `http://localhost:
   format ISO 8601 avec fuseau.
 - **Référence de réservation** : lettres, chiffres, `-` et `_`, 64 caractères
   au plus. La casse est ignorée : `atoo-1` et `ATOO-1` désignent le même compte.
-- **Erreurs** : format ProblemDetails (`application/problem+json`), avec un
-  champ `code` stable. L'application choisit son message d'après `code`,
-  jamais d'après `detail`.
+- **Erreurs** : le corps commun à tous les services d'Atoo et à l'ancien
+  backend (voir « Codes d'erreur »). L'application réagit d'après `code` ;
+  `message` s'affiche tel quel, en français, et ne s'analyse jamais.
+- **Trace** : l'en-tête `X-Trace-Id` est repris s'il est fourni (lettres,
+  chiffres, `. _ : -`, 64 caractères au plus), sinon créé. Il revient dans
+  chaque réponse et dans chaque corps d'erreur : c'est lui qu'un ticket de
+  support doit citer.
 - **Corps de requête** : 16 Ko au plus.
+- **Navigateur (CORS)** : seules les origines configurées sont admises. En-têtes
+  permis : `Authorization`, `Content-Type`, `X-Establishment-Id`,
+  `X-Trace-Id`. En-têtes lisibles par l'appli : `X-Trace-Id`, `Retry-After`,
+  `Content-Disposition` (nom du PDF).
 
 ## Qui appelle quoi
 
@@ -27,9 +42,12 @@ Préfixe de toutes les routes : `/api/v1/billing`. En local : `http://localhost:
 | Voyageur (appli mobile) | Jeton `CLIENT` | `client/…` |
 | Employé avec `billing.collect` | Jeton `EMPLOYEE` | `hotel/…` (lecture, caisse, demandes de correction, factures) |
 | Gérant avec `billing.adjust`, ou propriétaire | Jeton `EMPLOYEE` | en plus : décisions, avoirs |
-| Service Paiement | Clé de service, droit `payments` | `internal/…/payments`, `internal/…/refunds` |
-| Services du séjour | Clé de service, droit `charges` | `internal/…/charges` |
-| Réservation | Clé de service, droit `read` | `internal/…/balance` |
+| Voyageur, ou employé avec `billing.collect` | Jeton `CLIENT` ou `EMPLOYEE` | `documents/{id}/pdf` |
+| Services du séjour | Jeton de compte de service, droit `charges` | `internal/…/charges` |
+| Hébergement | Jeton de compte de service, droit `read` | `internal/…/balance` |
+
+Paiement n'appelle plus aucune route : paiements et remboursements arrivent
+par messages (voir « Messages reçus »).
 
 Le back-office ATOO n'a accès à rien.
 
@@ -49,7 +67,7 @@ Un séjour qui n'est pas au voyageur, ou pas à l'hôtel de l'employé, renvoie
   "guestName": "Awa Traoré",
   "stayFrom": "2026-12-03",
   "stayTo": "2026-12-06",
-  "upToDate": true,
+  "stayStatus": "CHECKED_IN",
   "entries": [
     {
       "id": "…",
@@ -92,25 +110,30 @@ Un séjour qui n'est pas au voyageur, ou pas à l'hôtel de l'employé, renvoie
 
 **Le paiement**
 
-- `channel` vaut `ONLINE` (rapporté par Paiement) ou `COUNTER` (encaissé à la
+- `channel` vaut `ONLINE` (payé dans l'appli) ou `COUNTER` (encaissé à la
   réception) ; il est `null` sur les lignes qui ne sont pas des paiements.
+  Les deux sont rapportés par le service Paiement (message `payment.succeeded`).
 - `method` : au comptoir, `CASH`, `CARD`, `MOBILE_MONEY` ou `BANK_TRANSFER` ;
   en ligne, le nom du prestataire (`WAVE`, `ORANGE_MONEY`…).
 - `externalReference` (numéro de reçu, de transaction) et `recordedBy`
-  (l'employé qui a encaissé) : **toujours `null` pour le voyageur**.
+  (le gérant qui a approuvé une correction) : **toujours `null` pour le
+  voyageur**. Un paiement n'a pas de `recordedBy` : le message de Paiement ne
+  dit pas quel employé a encaissé.
 
-**La fraîcheur (`upToDate`)**
+**Où en est le séjour (`stayStatus`)**
 
-`upToDate: false` veut dire que Réservation n'a pas répondu. Le compte affiché
-est le dernier connu. L'application peut l'afficher avec un petit « peut ne
-pas être à jour ».
+`CONFIRMED` (réservation confirmée), `CHECKED_IN` (arrivé), `CHECKED_OUT`
+(parti) ou `CANCELLED` (annulé). Il suit les messages d'Hébergement.
 
 **Le prix du séjour**
 
-À chaque lecture, le prix est relu chez Réservation. S'il a changé (une nuit
-de plus, une chambre différente) et que le compte est ouvert, une ligne
-`STAY` d'écart est ajoutée. Son libellé se termine par « : changement de
-prix ». Les lignes déjà écrites ne changent jamais.
+Il est fixé par `reservation.confirmed` : c'est la ligne `STAY` d'ouverture.
+Aucun message ne le modifie ensuite. À l'annulation, une seconde ligne `STAY`
+(« Annulation : frais retenus (…) » ou « Annulation sans frais ») ramène le
+prix à ce que l'hôtel garde. Les lignes déjà écrites ne changent jamais.
+
+Le compte n'existe qu'une fois la réservation confirmée : avant, toutes les
+routes répondent 404 `STAY_NOT_FOUND`.
 
 ## Routes du voyageur
 
@@ -135,38 +158,26 @@ Conditions, dans l'ordre :
 2. Il y a quelque chose à facturer. Sinon : 409 `NOTHING_TO_INVOICE`.
 3. Tout est réglé. Sinon : 409 `BALANCE_NOT_SETTLED`.
 
-Il faut aussi que Réservation réponde : la facture est toujours faite sur le
-prix à jour. Sinon : 503 `RESERVATION_SERVICE_UNAVAILABLE`.
+« Parti » veut dire que le message `stay.checked_out` a été reçu.
 
 ## Routes de l'hôtel
 
 Jeton `EMPLOYEE` avec `billing.collect`, ou propriétaire. Le séjour doit être
-de l'hôtel du jeton (`establishmentPublicId`).
+de l'hôtel de l'en-tête `X-Establishment-Id`.
 
 | Méthode | Route | Corps | Réponse |
 | --- | --- | --- | --- |
 | GET | `hotel/stays/{reference}/folio` | — | 200 compte (vue hôtel) |
-| POST | `hotel/stays/{reference}/payments` | `{ "method": "CASH", "amount": 117000, "reference": "Reçu 0042" }` + en-tête `Idempotency-Key` | 201 compte, ou 200 si renvoi |
 | GET | `hotel/stays/{reference}/adjustments` | — | 200 demandes de correction du séjour |
 | POST | `hotel/stays/{reference}/adjustments` | `{ "amount": -7000, "reason": "Climatisation en panne" }` | 201 demande (`PENDING`) |
 | POST | `hotel/stays/{reference}/invoice` | `{ "payerName"?: "…", "payerTaxId"?: "…" }` | 201 facture, ou 200 si elle existait |
 | GET | `hotel/invoices` | — | 200 les 500 dernières factures de l'hôtel (résumé) |
 | GET | `hotel/invoices/{id}` | — | 200 facture complète |
 
-**Encaissement au comptoir**
-
-- L'en-tête `Idempotency-Key` est **obligatoire** : un UUID neuf par
-  encaissement, renvoyé tel quel si l'application réessaie (réseau coupé,
-  double appui). Sans lui : 400 `IDEMPOTENCY_KEY_REQUIRED`.
-  - Même clé, même montant : 200, rien n'est ajouté.
-  - Même clé, autre montant : 409 `IDEMPOTENCY_CONFLICT`.
-- `method` vaut `CASH`, `CARD`, `MOBILE_MONEY` ou `BANK_TRANSFER`.
-- `reference` (numéro de reçu, de transaction) est facultatif, 100 caractères
-  au plus.
-- Le montant ne peut pas dépasser le reste dû. Sinon : 409
-  `AMOUNT_EXCEEDS_BALANCE`. C'est un garde-fou contre la faute de frappe ;
-  pour rendre la monnaie, on encaisse le reste dû.
-- Le compte doit être ouvert. Sinon : 409 `FOLIO_CLOSED`.
+**Encaissement au comptoir** : il n'y a plus de route ici. La réception
+encaisse via le service Paiement, qui annonce l'argent reçu par
+`payment.succeeded` avec `channel: COUNTER` ; la ligne apparaît alors dans le
+compte. L'ancienne route `POST hotel/stays/{reference}/payments` répond 404.
 
 **Demande de correction**
 
@@ -227,6 +238,7 @@ Jeton `EMPLOYEE` avec `billing.adjust`, ou propriétaire.
   "totalPaid": 155000,
   "issuedAt": "…",
   "issuedBy": "…",
+  "pdfPath": "/api/v1/billing/documents/0193a1c2-…/pdf",
   "creditNote": null,
   "lines": [
     { "position": 1, "kind": "STAY", "description": "Séjour du 03/12/2026 au 06/12/2026", "amount": 150000, "date": "…" }
@@ -235,55 +247,62 @@ Jeton `EMPLOYEE` avec `billing.adjust`, ou propriétaire.
 ```
 
 - `status` vaut `ISSUED` ou `CANCELLED`. Quand la facture est annulée,
-  `creditNote` vaut `{ "number": "AV-000001", "issuedAt": "…", "reason": "…" }`.
+  `creditNote` vaut `{ "number": "AV-000001", "issuedAt": "…", "reason": "…", "pdfPath": "…" }`.
+- `pdfPath` : le PDF de la facture ; `creditNote.pdfPath` : celui de l'avoir
+  (voir « Le PDF »).
 - `issuedBy` : `null` pour le voyageur.
 - Les lignes sont **toutes** celles du compte, paiements compris, dans l'ordre
-  du compte. Le PDF peut afficher les prestations, puis les paiements, puis le
-  « Net à payer : 0 FCFA ».
-- La facture contient tout ce qu'il faut pour le PDF : il n'y a rien d'autre à
-  demander.
+  du compte.
 
 Le résumé (`hotel/invoices`) contient `id`, `number`, `status`, `reference`,
 `payerName`, `totalCharges`, `issuedAt` et `creditNoteNumber`.
 
+## Le PDF
+
+| Méthode | Route | Réponse |
+| --- | --- | --- |
+| GET | `documents/{documentId}/pdf` | 200 `application/pdf`, nom `F-000001.pdf` ou `AV-000001.pdf` |
+
+- `documentId` est l'identifiant de la facture, ou celui de l'avoir. C'est le
+  chemin donné par `pdfPath` et par `downloadPath` dans `invoice.generated`.
+- Le voyageur lit les documents de ses séjours ; l'employé avec
+  `billing.collect` (ou le propriétaire), ceux de l'hôtel de l'en-tête
+  `X-Establishment-Id`. Tout autre document : 404 `INVOICE_NOT_FOUND`.
+- Une facture annulée reste téléchargeable : son PDF indique l'avoir qui
+  l'annule.
+- Le PDF est fabriqué à chaque demande à partir de la facture figée : il
+  dit toujours la même chose. Il ne porte pas encore l'adresse ni les
+  identifiants légaux de l'hôtel (RCCM, compte contribuable), ni de taxes.
+
 ## Routes internes (entre services)
 
-Elles ne passent **jamais** par le reverse proxy public. L'appelant présente
-l'en-tête `X-Atoo-Service-Key`. Sans clé, ou avec une clé inconnue : 401. Une
-clé sans le bon droit : 403.
+Préfixe : `/api/v1/internal/billing`. Elles ne passent **jamais** par la
+passerelle publique. L'appelant présente le jeton de son compte de service
+Keycloak (`Authorization: Bearer …`, obtenu en `client_credentials`). Sans
+jeton, ou un jeton qui n'est pas celui d'un service connu : 401. Un service
+sans le bon droit, ou une personne : 403.
 
 | Méthode | Route | Droit | Corps |
 | --- | --- | --- | --- |
-| POST | `internal/stays/{reference}/payments` | `payments` | `{ "paymentId": "uuid", "provider": "WAVE", "amount": 45000 }` |
-| POST | `internal/stays/{reference}/refunds` | `payments` | `{ "refundId": "uuid", "provider": "WAVE", "amount": 10000 }` |
-| POST | `internal/stays/{reference}/charges` | `charges` | `{ "sourceId": "uuid", "description": "Dîner en chambre", "amount": 12000 }` |
-| GET | `internal/stays/{reference}/balance` | `read` | — |
+| POST | `stays/{reference}/charges` | `charges` | `{ "sourceId": "uuid", "description": "Dîner en chambre", "amount": 12000 }` |
+| GET | `stays/{reference}/balance` | `read` | — |
 
 **Ce qui vaut pour toutes ces routes**
 
-- Le montant est **toujours positif** : c'est le type de route qui donne le
-  sens.
-- **Idempotence** : `paymentId`, `refundId` et `sourceId` identifient le
-  mouvement chez l'appelant. Un renvoi avec le même identifiant et le même
-  montant répond 200 sans rien ajouter. Avec un autre montant : 409
-  `IDEMPOTENCY_CONFLICT`. L'appelant peut donc réessayer sans risque après une
-  coupure.
-- `provider` : majuscules, chiffres et `_`, de 2 à 30 caractères (`WAVE`,
-  `ORANGE_MONEY`, `MTN_MOMO`).
+**Un service livré (`charges`)**
 
-**Ce qui est propre à chaque route**
-
-- Un **paiement en ligne** est accepté même si le compte est facturé ou si le
-  voyageur paie trop : l'argent est déjà encaissé, le compte doit le refléter.
-  Un trop-perçu apparaît comme un reste dû négatif ; l'hôtel le rembourse (via
-  Paiement), et le remboursement revient ici.
-- Un **service** est refusé si le compte est facturé (409 `FOLIO_CLOSED`).
-  Services du séjour doit alors garder le service et le signaler à la
-  réception, qui émet un avoir.
+- Le montant est **toujours positif**.
+- **Idempotence** : `sourceId` identifie le service chez l'appelant. Un renvoi
+  avec le même identifiant et le même montant répond 200 sans rien ajouter.
+  Avec un autre montant : 409 `IDEMPOTENCY_CONFLICT`. L'appelant peut donc
+  réessayer sans risque après une coupure.
+- Refusé si le compte est facturé (409 `FOLIO_CLOSED`) : Services du séjour
+  garde alors le service et le signale à la réception, qui émet un avoir.
+- Refusé si le séjour est annulé (409 `STAY_CANCELLED`).
 
 **Les réponses**
 
-Pour `payments`, `refunds` et `charges` : 201 (ou 200 si renvoi) avec
+Pour `charges` : 201 (ou 200 si renvoi) avec
 
 ```json
 { "entryId": "…", "reference": "…", "status": "OPEN", "totalCharges": 162000, "totalPaid": 45000, "balanceDue": 117000 }
@@ -292,38 +311,124 @@ Pour `payments`, `refunds` et `charges` : 201 (ou 200 si renvoi) avec
 Pour `balance` : 200 avec
 
 ```json
-{ "reference": "…", "status": "OPEN", "totalCharges": 162000, "totalPaid": 45000, "balanceDue": 117000, "upToDate": true }
+{ "reference": "…", "status": "OPEN", "totalCharges": 162000, "totalPaid": 45000, "balanceDue": 117000 }
 ```
 
-## Ce que la facturation demande à Réservation
+## Messages reçus (RabbitMQ)
 
-`GET {ReservationService:BaseUrl}/api/v1/internal/reservations/{reference}`,
-avec l'en-tête `X-Atoo-Service-Key`. Voir [notes-equipes/reservation.md](notes-equipes/reservation.md).
+Formats : dépôt `atoo-contracts` (enveloppe commune, version 1). Files créées
+par `atoo-infra` ; le service n'en déclare aucune.
+
+| File | Message | Ce que fait la facturation |
+| --- | --- | --- |
+| `billing.reservation-events` | `reservation.confirmed` | Ouvre le compte au prix `totalAmount` (`paidAmount` est ignoré : l'argent vient des messages de Paiement), et y porte l'argent arrivé avant |
+| | `stay.checked_in` | Séjour `CHECKED_IN` |
+| | `stay.checked_out` | Séjour `CHECKED_OUT` : le voyageur peut émettre sa facture |
+| | `reservation.cancelled` | Séjour `CANCELLED` ; prix ramené à `paidAmount − refundAmount` (frais retenus, facturables) ; plus de services |
+| `billing.payment-events` | `payment.succeeded` | Ligne `PAYMENT` (`ONLINE` ou `COUNTER`) |
+| | `payment.refunded` | Ligne `REFUND` |
+| `billing.catalogue-events` | `staff.access.updated` | Copie locale des droits du personnel |
+
+**Exactement une fois.** Chaque `messageId` est noté dans la même transaction
+que son traitement : un message livré deux fois ne compte qu'une fois. Le même
+paiement dans deux messages différents (même `paymentId`) aussi. La
+confirmation à RabbitMQ n'est envoyée qu'après l'écriture en base.
+
+**Dans le désordre.** Un paiement ou un remboursement arrivé avant
+`reservation.confirmed` attend, invisible de tous, puis est porté au compte à
+la confirmation. Une arrivée, un départ ou une annulation reçus avant la
+confirmation sont réessayés plus tard.
+
+**File d'erreur** (`<file>.dlq`), sans nouvel essai : enveloppe illisible,
+version inconnue, champ manquant ou invalide, devise autre que XOF, montant
+hors bornes, ou contradiction (même paiement avec un autre montant, autre
+hôtel ou autre voyageur pour la même réservation, annulation d'un séjour déjà
+facturé). Rien n'est inscrit ; le message reste intact pour être examiné.
+
+**Erreur passagère** (base indisponible…) : remis en file après une pause
+croissante (1, 2, 4, 8 s…), file d'erreur après 5 échecs.
+
+Un type que la facturation ne connaît pas est confirmé sans rien faire.
+
+## Messages publiés (RabbitMQ)
+
+| Exchange | Clé | Message | Quand |
+| --- | --- | --- | --- |
+| `atoo.billing` | `invoice.generated.v1` | `invoice.generated` | Une facture est émise (`documentType: INVOICE`), ou un avoir l'annule (`CREDIT_NOTE`) |
+
+Format : `atoo-contracts/messages/invoice.generated/v1.schema.json`.
+
+- **Un message par document.** Redemander une facture déjà émise n'envoie rien.
+- `totalAmount` est toujours positif : pour un avoir, c'est le montant de la
+  facture qu'il annule.
+- `downloadPath` : `/api/v1/billing/documents/{documentId}/pdf`, à appeler
+  avec un jeton (voir « Le PDF »).
+- `contact` : la personne du séjour (`reservation.confirmed`), même si la
+  facture est au nom d'une société. `email` et `phone` valent `null` s'ils
+  étaient absents ou mal écrits à la confirmation.
+- `correlationId` : le `X-Trace-Id` de la requête qui a émis le document.
+- **Jamais perdu.** Le message est écrit dans l'outbox dans la même
+  transaction que le document, puis envoyé avec confirmation de RabbitMQ.
+  Il peut arriver deux fois : écarter les doublons par `messageId`.
 
 ## Codes d'erreur
 
+Toute erreur a ce corps, quelle que soit la couche qui refuse :
+
+```json
+{
+  "timestamp": "2026-12-04T10:00:00.000Z",
+  "status": 400,
+  "code": "INVALID_REQUEST",
+  "message": "Référence de réservation invalide.",
+  "path": "/api/v1/billing/client/stays/ATOO 1/folio",
+  "traceId": "3f2b…",
+  "reason": null,
+  "remainingAttempts": null,
+  "errors": null
+}
+```
+
+`reason`, `remainingAttempts` et `errors` sont toujours `null` dans ce
+service pour l'instant ; ils restent présents pour garder la même forme
+partout.
+
+**Codes communs** (les mêmes que l'ancien backend) :
+
 | HTTP | `code` | Quand |
 | --- | --- | --- |
-| 400 | `INVALID_REQUEST` | Corps illisible, référence ou identifiant mal formé |
+| 400 | `INVALID_REQUEST_BODY` | Corps JSON illisible |
+| 401 | `TOKEN_INVALID` | Jeton absent ou refusé (la raison n'est jamais donnée) |
+| 401 | `TOKEN_EXPIRED` | Jeton expiré : rafraîchir puis réessayer |
+| 403 | `FORBIDDEN_ACTOR_TYPE` | Jeton valide, mais ce type de porteur n'a rien à faire sur cette route |
+| 403 | `ESTABLISHMENT_REQUIRED` | Employé sans en-tête `X-Establishment-Id` lisible |
+| 403 | `ESTABLISHMENT_ACCESS_DENIED` | Aucun droit (ou droits retirés) dans cet hôtel |
+| 403 | `INSUFFICIENT_PERMISSION` | Droits dans cet hôtel, mais pas cette permission |
+| 404 | `NOT_FOUND` | Route inconnue |
+| 405 | `METHOD_NOT_ALLOWED` | Mauvaise méthode sur une route connue |
+| 413 | `PAYLOAD_TOO_LARGE` | Corps de plus de 16 Ko |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Corps qui n'est pas du JSON |
+| 429 | `API_RATE_LIMIT_EXCEEDED` | Limite atteinte ; voir `Retry-After` |
+| 500 | `INTERNAL_ERROR` | Erreur interne, sans détail ; citer le `traceId` |
+
+**Codes de la facturation :**
+
+| HTTP | `code` | Quand |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST` | Corps absent, référence ou identifiant mal formé |
 | 400 | `INVALID_AMOUNT` | Montant absent, nul, du mauvais signe ou au-delà de 1 000 000 000 |
-| 400 | `INVALID_METHOD` | Moyen de paiement ou prestataire inconnu |
 | 400 | `REASON_REQUIRED` | Motif absent (correction, avoir) |
 | 400 | `TEXT_TOO_LONG` | Libellé 120, motif 255, payeur 200, n° contribuable 50, référence 100 caractères au plus |
-| 400 | `IDEMPOTENCY_KEY_REQUIRED` | Encaissement sans `Idempotency-Key` (UUID) |
-| 401 | — | Jeton ou clé de service absent ou invalide |
-| 403 | — | Permission manquante |
 | 403 | `SELF_APPROVAL_FORBIDDEN` | Approuver sa propre demande |
 | 404 | `STAY_NOT_FOUND` | Réservation inconnue, ou pas à vous |
 | 404 | `ADJUSTMENT_NOT_FOUND` | Demande inconnue, ou d'un autre hôtel |
 | 404 | `INVOICE_NOT_FOUND` | Facture inconnue, ou d'un autre hôtel |
 | 409 | `FOLIO_CLOSED` | Compte facturé : émettre un avoir d'abord |
-| 409 | `AMOUNT_EXCEEDS_BALANCE` | Encaissement supérieur au reste dû |
 | 409 | `BALANCE_NOT_SETTLED` | Facture demandée alors qu'il reste quelque chose à payer (ou un trop-perçu) |
 | 409 | `NOTHING_TO_INVOICE` | Rien à facturer |
 | 409 | `STAY_NOT_DEPARTED` | Le voyageur demande sa facture avant son départ |
 | 409 | `ADJUSTMENT_ALREADY_DECIDED` | Demande déjà approuvée ou refusée |
 | 409 | `INVOICE_ALREADY_CANCELLED` | Avoir déjà émis |
-| 409 | `IDEMPOTENCY_CONFLICT` | Même clé, autre montant |
+| 409 | `IDEMPOTENCY_CONFLICT` | Service déjà rapporté (même `sourceId`) avec un autre montant |
 | 409 | `CONCURRENT_UPDATE` | Trop d'écritures simultanées sur le même compte ; réessayer |
-| 429 | `TOO_MANY_REQUESTS` | Limite atteinte ; voir `Retry-After` |
-| 503 | `RESERVATION_SERVICE_UNAVAILABLE` | Réservation ne répond pas et l'opération a besoin d'une réponse à jour |
+| 409 | `STAY_CANCELLED` | Service rapporté sur un séjour annulé |

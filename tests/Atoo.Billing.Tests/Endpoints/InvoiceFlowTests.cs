@@ -10,13 +10,11 @@ namespace Atoo.Billing.Tests.Endpoints;
 public sealed class InvoiceFlowTests(PostgresFixture database)
 {
     /// <summary>Chaque test a son propre hôtel : la numérotation repart de 1.</summary>
-    private static BillingScenario WithOwnHotel(PostgresFixture database)
+    private static BillingScenario WithOwnHotel(PostgresFixture database, long price = 100_000)
     {
-        var s = new BillingScenario(database);
         var hotel = Guid.NewGuid();
-        s.Api.Stays.Update(s.Reference, stay => stay with { EstablishmentId = hotel });
-        s.Receptionist.DefaultRequestHeaders.Authorization = new("Bearer", TestTokens.Employee(hotel.ToString()));
-        s.Manager.DefaultRequestHeaders.Authorization = new("Bearer", TestTokens.Manager(hotel.ToString()));
+        var s = new BillingScenario(database, price, hotel);
+        s.MoveStaffTo(hotel);
         return s;
     }
 
@@ -43,7 +41,7 @@ public sealed class InvoiceFlowTests(PostgresFixture database)
     public async Task La_facture_reprend_tout_le_compte()
     {
         using var s = WithOwnHotel(database);
-        (await s.OnlinePay(30_000)).EnsureSuccessStatusCode();
+        await s.OnlinePay(30_000);
         (await s.Charge(12_000)).EnsureSuccessStatusCode();
 
         var invoice = await IssuedAsync(s);
@@ -102,34 +100,9 @@ public sealed class InvoiceFlowTests(PostgresFixture database)
     }
 
     [Fact]
-    public async Task Une_facture_exige_le_prix_a_jour()
-    {
-        using var s = WithOwnHotel(database);
-        await s.SettleAsync();
-        s.Api.Stays.IsDown = true;
-
-        var response = await s.HotelIssueInvoice();
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task Une_prolongation_juste_avant_la_facture_bloque_jusqu_au_paiement()
-    {
-        using var s = WithOwnHotel(database);
-        await s.SettleAsync();
-        s.Api.Stays.Update(s.Reference, stay => stay with { TotalAmount = 150_000 });
-
-        var response = await s.HotelIssueInvoice();
-
-        Assert.Equal("BALANCE_NOT_SETTLED", await response.ProblemCodeAsync());
-    }
-
-    [Fact]
     public async Task Un_sejour_sans_rien_a_facturer_n_a_pas_de_facture()
     {
-        using var s = WithOwnHotel(database);
-        s.Api.Stays.Update(s.Reference, stay => stay with { TotalAmount = 0 });
+        using var s = WithOwnHotel(database, price: 0);
 
         Assert.Equal("NOTHING_TO_INVOICE", await (await s.HotelIssueInvoice()).ProblemCodeAsync());
     }
@@ -142,8 +115,6 @@ public sealed class InvoiceFlowTests(PostgresFixture database)
 
         Assert.Equal("FOLIO_CLOSED", await (await s.Charge(5_000)).ProblemCodeAsync());
         Assert.Equal("FOLIO_CLOSED", await (await s.RequestAdjustment(-1_000)).ProblemCodeAsync());
-        // Encaisser : il n'y a de toute façon plus rien à payer.
-        Assert.Equal(HttpStatusCode.Conflict, (await s.CounterPay(1)).StatusCode);
     }
 
     [Fact]
@@ -159,16 +130,31 @@ public sealed class InvoiceFlowTests(PostgresFixture database)
     }
 
     [Fact]
-    public async Task La_facture_emise_ne_change_plus_quand_la_reservation_change()
+    public async Task Les_frais_d_annulation_retenus_se_facturent()
     {
         using var s = WithOwnHotel(database);
-        var issued = await IssuedAsync(s);
-        s.Api.Stays.Update(s.Reference, stay => stay with { GuestName = "Awa Koné", EstablishmentName = "Nouveau nom" });
-        await s.HotelFolio();
+        await s.OnlinePay(30_000);
+        // Annulation : 20 000 rendus, l'hôtel garde 10 000.
+        await s.Cancel(paid: 30_000, refund: 20_000);
+        await s.Refund(20_000);
 
-        var invoice = await (await s.Receptionist.GetAsync($"{BillingScenario.Prefix}/hotel/invoices/{issued.Id}")).ReadAsync<InvoiceView>();
+        var invoice = await IssuedAsync(s);
 
-        Assert.Equal(("Awa Traoré", "Hôtel Ivoire Lagune"), (invoice.GuestName, invoice.EstablishmentName));
+        Assert.Equal((10_000L, 10_000L), (invoice.TotalCharges, invoice.TotalPaid));
+        Assert.Equal([EntryKind.Stay, EntryKind.Payment, EntryKind.Stay, EntryKind.Refund], invoice.Lines.Select(l => l.Kind));
+        Assert.Equal("Annulation : frais retenus (10 000 FCFA)", invoice.Lines[2].Description);
+    }
+
+    [Fact]
+    public async Task Une_annulation_apres_la_facture_n_est_pas_portee_en_silence()
+    {
+        // Facture émise, puis Réservation annule : contradiction, le message
+        // part en file d'erreur pour qu'un humain tranche (avoir d'abord).
+        using var s = WithOwnHotel(database);
+        await IssuedAsync(s);
+
+        await Assert.ThrowsAsync<Atoo.Billing.Api.Messaging.InvalidMessageException>(() => s.Cancel(paid: 100_000, refund: 100_000));
+        Assert.Equal(StayStatus.Confirmed, (await s.HotelFolioViewAsync()).StayStatus);
     }
 
     [Fact]
@@ -181,7 +167,7 @@ public sealed class InvoiceFlowTests(PostgresFixture database)
         var early = await s.GuestIssueInvoice();
         Assert.Equal("STAY_NOT_DEPARTED", await early.ProblemCodeAsync());
 
-        s.Api.Stays.Update(s.Reference, stay => stay with { HasDeparted = true });
+        await s.CheckOut();
         var issued = await s.GuestIssueInvoice();
         Assert.Equal(HttpStatusCode.Created, issued.StatusCode);
         var view = await issued.ReadAsync<InvoiceView>();

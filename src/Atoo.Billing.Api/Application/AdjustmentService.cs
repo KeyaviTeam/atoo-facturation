@@ -2,7 +2,6 @@ using Atoo.Billing.Api.Domain;
 using Atoo.Billing.Api.Endpoints;
 using Atoo.Billing.Api.Operations;
 using Atoo.Billing.Api.Persistence;
-using Atoo.Billing.Api.Stays;
 using Microsoft.EntityFrameworkCore;
 
 namespace Atoo.Billing.Api.Application;
@@ -48,8 +47,8 @@ public sealed class AdjustmentService(
 
         return ConflictRetry.RunAsync(db, async () =>
         {
-            var loaded = await folios.LoadAsync(reference, Requester.Hotel(hotelId), requireCurrentStay: false, ct);
-            var adjustment = AdjustmentRequest.Create(loaded.Folio, body.Amount, body.Reason, employeeId, clock.GetUtcNow());
+            var folio = await folios.LoadAsync(reference, Requester.Hotel(hotelId), ct);
+            var adjustment = AdjustmentRequest.Create(folio, body.Amount, body.Reason, employeeId, clock.GetUtcNow());
             db.AdjustmentRequests.Add(adjustment);
             await db.SaveChangesAsync(ct);
             return AdjustmentView.Of(adjustment);
