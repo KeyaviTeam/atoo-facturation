@@ -338,3 +338,18 @@ de service Keycloak (`client_credentials`).
   l'annonce d'une facture ; aucune route ne les affiche.
 - Les textes sont rendus tels quels : les applications les affichent comme du
   texte, jamais comme du HTML.
+
+## Déploiement (VPS, environnement dev)
+
+Sur la branche `dev`, le `Jenkinsfile` lance les tests, publie l'image
+`ghcr.io/keyaviteam/atoo-facturation` (tags `dev` et `dev-<commit>`) puis
+relance le service dans la plateforme d'atoo-infra
+(`/docker/atoo/dev/platform`, service `facturation`, profil `dotnet`).
+
+- **Migrations** : l'image contient un bundle EF (`/app/efbundle`). Le
+  conteneur `facturation-migrations` le lance à chaque déploiement avec le compte
+  `billing_flyway` ; le service ne démarre qu'après leur réussite et tourne
+  avec `billing_app`. En local, `DevTools migrer` reste le moyen habituel.
+- **Configuration** : les variables du service sont posées dans
+  `atoo-infra/deploy/dev/compose.yaml` (secrets dans le `.env` du VPS).
+- Mode d'emploi complet : `atoo-infra/docs/deploiement-dev.md`.
