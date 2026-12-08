@@ -23,10 +23,12 @@ RUN dotnet publish src/Atoo.Billing.Api/Atoo.Billing.Api.csproj \
 # peut modifier le schéma (voir le Jenkinsfile et atoo-infra/deploy) ; le
 # service, lui, tourne avec billing_app. La chaîne de connexion factice sert
 # seulement à construire le bundle : la vraie est donnée avec --connection.
-COPY dotnet-tools.json ./
-RUN dotnet tool restore \
+# dotnet-ef est installé à part, dans /ef (même version que le manifeste
+# du dépôt) : le manifeste n'est pas copié, l'image ne doit rien contenir
+# des outils de développement (voir le test d'isolation dans tests/Security).
+RUN dotnet tool install dotnet-ef --version 10.0.15 --tool-path /ef \
     && ConnectionStrings__Billing="Host=build;Database=build" \
-       dotnet ef migrations bundle --project src/Atoo.Billing.Api --configuration Release \
+       /ef/dotnet-ef migrations bundle --project src/Atoo.Billing.Api --configuration Release \
        --output /app/efbundle --force
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
