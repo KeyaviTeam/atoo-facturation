@@ -91,9 +91,16 @@ Un séjour qui n'est pas au voyageur, ou pas à l'hôtel de l'employé, renvoie
       "recordedBy": null,
       "createdAt": "…"
     }
-  ]
+  ],
+  "pendingCash": null
 }
 ```
+
+**Espèces annoncées (`pendingCash`)**
+
+`null`, ou `{ "id": "…", "amount": 10000, "announcedAt": "…" }` quand le
+voyageur a annoncé des espèces que la réception n'a pas encore confirmées.
+Elles ne comptent pas dans `totalPaid` ni dans `balanceDue`.
 
 **Le statut du compte**
 
@@ -144,6 +151,24 @@ Jeton `CLIENT`. Le séjour doit être à lui.
 | GET | `client/stays/{reference}/folio` | 200 compte (vue voyageur) |
 | GET | `client/stays/{reference}/invoice` | 200 facture en cours, ou **204** s'il n'y en a pas |
 | POST | `client/stays/{reference}/invoice` | 201 facture émise, ou 200 si elle l'était déjà |
+| POST | `client/stays/{reference}/settlements` | 200 compte à jour (vue voyageur) |
+
+**Régler le reste (POST settlements)**
+
+Corps : `{ "method": "WAVE" }` ou `{ "method": "CASH" }`. Le montant est
+toujours tout le reste dû (`balanceDue`) au moment de la demande.
+
+- `WAVE` : **simulé** tant qu'aucun agrégateur n'est branché. Accepté
+  seulement si le service tourne avec `Billing:SimulatedOnlinePayments=true`
+  (serveur de dev) ; sinon 409 `PAYMENT_METHOD_UNAVAILABLE`. Le reste est
+  réglé tout de suite par une ligne `PAYMENT` « Paiement en ligne (MOCK) »,
+  `method: MOCK`. Des espèces annoncées en attente sont alors retirées.
+- `CASH` : annonce des espèces remises à la réception. Le compte ne bouge
+  pas : `pendingCash` apparaît, jusqu'à la décision de l'hôtel. Annoncer
+  de nouveau renvoie la même annonce.
+
+Refus : 409 `NOTHING_DUE` (rien à payer), `FOLIO_CLOSED`, `STAY_CANCELLED` ;
+400 `INVALID_REQUEST` (autre `method`).
 
 **Émettre sa facture (POST)**
 
@@ -171,6 +196,8 @@ de l'hôtel de l'en-tête `X-Establishment-Id`.
 | GET | `hotel/stays/{reference}/adjustments` | — | 200 demandes de correction du séjour |
 | POST | `hotel/stays/{reference}/adjustments` | `{ "amount": -7000, "reason": "Climatisation en panne" }` | 201 demande (`PENDING`) |
 | POST | `hotel/stays/{reference}/invoice` | `{ "payerName"?: "…", "payerTaxId"?: "…" }` | 201 facture, ou 200 si elle existait |
+| GET | `hotel/settlements` | — | 200 espèces annoncées en attente (200 au plus, les plus anciennes d'abord) |
+| POST | `hotel/settlements/{id}/decision` | `{ "received": true }` | 200 règlement décidé |
 | GET | `hotel/invoices` | — | 200 les 500 dernières factures de l'hôtel (résumé) |
 | GET | `hotel/invoices/{id}` | — | 200 facture complète |
 
@@ -178,6 +205,16 @@ de l'hôtel de l'en-tête `X-Establishment-Id`.
 encaisse via le service Paiement, qui annonce l'argent reçu par
 `payment.succeeded` avec `channel: COUNTER` ; la ligne apparaît alors dans le
 compte. L'ancienne route `POST hotel/stays/{reference}/payments` répond 404.
+
+**Espèces annoncées**
+
+Chaque élément : `id`, `reference`, `guestName`, `method` (`CASH`),
+`amount`, `status`, `createdAt`, `decidedAt`, et le compte du séjour
+(`totalCharges`, `totalPaid`, `balanceDue`). `received: true` inscrit une
+ligne `PAYMENT` « Encaissement à la réception (Espèces) », `channel: COUNTER`,
+`recordedBy` = l'employé ; `received: false` n'inscrit rien et le voyageur
+peut régler à nouveau. Déjà décidé : 409 `SETTLEMENT_ALREADY_DECIDED` ;
+règlement d'un autre hôtel : 404 `SETTLEMENT_NOT_FOUND`.
 
 **Demande de correction**
 
@@ -423,6 +460,7 @@ partout.
 | 404 | `STAY_NOT_FOUND` | Réservation inconnue, ou pas à vous |
 | 404 | `ADJUSTMENT_NOT_FOUND` | Demande inconnue, ou d'un autre hôtel |
 | 404 | `INVOICE_NOT_FOUND` | Facture inconnue, ou d'un autre hôtel |
+| 404 | `SETTLEMENT_NOT_FOUND` | Règlement inconnu, ou d'un autre hôtel |
 | 409 | `FOLIO_CLOSED` | Compte facturé : émettre un avoir d'abord |
 | 409 | `BALANCE_NOT_SETTLED` | Facture demandée alors qu'il reste quelque chose à payer (ou un trop-perçu) |
 | 409 | `NOTHING_TO_INVOICE` | Rien à facturer |
@@ -432,3 +470,6 @@ partout.
 | 409 | `IDEMPOTENCY_CONFLICT` | Service déjà rapporté (même `sourceId`) avec un autre montant |
 | 409 | `CONCURRENT_UPDATE` | Trop d'écritures simultanées sur le même compte ; réessayer |
 | 409 | `STAY_CANCELLED` | Service rapporté sur un séjour annulé |
+| 409 | `NOTHING_DUE` | Régler alors que rien n'est dû |
+| 409 | `PAYMENT_METHOD_UNAVAILABLE` | Paiement en ligne demandé sans agrégateur (ni simulation) |
+| 409 | `SETTLEMENT_ALREADY_DECIDED` | Espèces déjà confirmées, refusées ou remplacées |

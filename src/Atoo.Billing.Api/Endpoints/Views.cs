@@ -41,13 +41,44 @@ public sealed record FolioView(
     DateOnly StayFrom,
     DateOnly StayTo,
     StayStatus StayStatus,
-    IReadOnlyList<EntryView> Entries)
+    IReadOnlyList<EntryView> Entries,
+    PendingCashView? PendingCash)
 {
-    public static FolioView Of(Folio folio, bool forHotel) => new(
+    /// <param name="pendingCash">Espèces annoncées par le voyageur, pas encore confirmées par l'hôtel.</param>
+    public static FolioView Of(Folio folio, bool forHotel, PendingCashView? pendingCash = null) => new(
         folio.ReservationReference, folio.Status, BillingRules.Currency,
         folio.TotalCharges, folio.TotalPaid, folio.BalanceDue,
         folio.GuestName, folio.StayFrom, folio.StayTo, folio.StayStatus,
-        [.. folio.Entries.OrderBy(e => e.Position).Select(e => EntryView.Of(e, forHotel))]);
+        [.. folio.Entries.OrderBy(e => e.Position).Select(e => EntryView.Of(e, forHotel))],
+        pendingCash);
+}
+
+/// <summary>Espèces annoncées dans l'appli : elles ne comptent pas tant que l'hôtel ne les a pas reçues.</summary>
+public sealed record PendingCashView(Guid Id, long Amount, DateTimeOffset AnnouncedAt)
+{
+    public static PendingCashView Of(Settlement settlement) => new(settlement.Id, settlement.Amount, settlement.CreatedAt);
+}
+
+/// <summary>
+/// Un règlement vu par la réception : qui, combien, et où en est son compte
+/// (ce qu'il a consommé et déjà payé), pour décider en connaissance de cause.
+/// </summary>
+public sealed record SettlementView(
+    Guid Id,
+    string Reference,
+    string GuestName,
+    SettlementMethod Method,
+    long Amount,
+    SettlementStatus Status,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? DecidedAt,
+    long TotalCharges,
+    long TotalPaid,
+    long BalanceDue)
+{
+    public static SettlementView Of(Settlement settlement, Folio folio) => new(
+        settlement.Id, settlement.ReservationReference, settlement.GuestName, settlement.Method, settlement.Amount,
+        settlement.Status, settlement.CreatedAt, settlement.DecidedAt, folio.TotalCharges, folio.TotalPaid, folio.BalanceDue);
 }
 
 /// <summary>Réponse aux services internes : la ligne inscrite et le compte qui en résulte.</summary>
@@ -129,6 +160,11 @@ public sealed record InvoiceSummaryView(
 public sealed record AdjustmentBody(long? Amount, string? Reason);
 
 public sealed record DecisionBody(bool? Approved, string? Note);
+
+/// <summary><c>method</c> : <c>WAVE</c> (simulé pour l'instant) ou <c>CASH</c>.</summary>
+public sealed record SettlementBody(string? Method);
+
+public sealed record SettlementDecisionBody(bool? Received);
 
 public sealed record InvoiceBody(string? PayerName, string? PayerTaxId);
 

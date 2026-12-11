@@ -41,6 +41,11 @@ public static class BillingEndpoints
         stay.MapGet("/folio", (string reference, ClaimsPrincipal user, FolioService folios, CancellationToken ct) =>
             folios.GetAsync(RequestGuards.ValidReference(reference), Requester.Guest(CallerIdentity.RequireSubjectId(user)), ct));
 
+        // Régler le reste : en ligne (simulé) ou espèces à confirmer par l'hôtel. Renvoie le compte à jour.
+        stay.MapPost("/settlements", (string reference, SettlementBody? body, ClaimsPrincipal user, SettlementService settlements, CancellationToken ct) =>
+            settlements.RequestAsync(CallerIdentity.RequireSubjectId(user), RequestGuards.ValidReference(reference),
+                RequestGuards.Body(body, "Règlement"), ct));
+
         // 204 tant qu'aucune facture n'est émise : ce n'est pas une erreur.
         stay.MapGet("/invoice", async (string reference, ClaimsPrincipal user, InvoiceService invoices, CancellationToken ct) =>
             await invoices.GetForGuestAsync(CallerIdentity.RequireSubjectId(user), RequestGuards.ValidReference(reference), ct) is { } found
@@ -97,6 +102,15 @@ public static class BillingEndpoints
                 CallerIdentity.RequireHotelId(http), CallerIdentity.RequireSubjectId(user), RequestGuards.ValidReference(reference),
                 body ?? new InvoiceBody(null, null), TraceIds.Of(http), ct),
                 forHotel: true));
+
+        // Espèces annoncées dans l'appli : la réception confirme les avoir reçues (ou non).
+        hotel.MapGet("/settlements", (ClaimsPrincipal user, HttpContext http, SettlementService settlements, CancellationToken ct) =>
+            settlements.ListPendingAsync(CallerIdentity.RequireHotelId(http), ct));
+
+        hotel.MapPost("/settlements/{settlementId:guid}/decision", (
+            Guid settlementId, SettlementDecisionBody? body, ClaimsPrincipal user, HttpContext http, SettlementService settlements, CancellationToken ct) =>
+            settlements.DecideAsync(CallerIdentity.RequireHotelId(http), CallerIdentity.RequireSubjectId(user), settlementId,
+                RequestGuards.Body(body, "Décision"), ct));
 
         hotel.MapGet("/invoices", (ClaimsPrincipal user, HttpContext http, InvoiceService invoices, CancellationToken ct) =>
             invoices.ListForHotelAsync(CallerIdentity.RequireHotelId(http), ct));

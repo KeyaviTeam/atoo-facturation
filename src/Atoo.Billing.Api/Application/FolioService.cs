@@ -30,9 +30,16 @@ public sealed class FolioService(
     TimeProvider clock,
     BillingMetrics metrics)
 {
-    public async Task<FolioView> GetAsync(string reference, Requester requester, CancellationToken ct) =>
-        FolioView.Of(await ConflictRetry.RunAsync(db, () => folios.LoadAsync(reference, requester, ct)),
-            forHotel: requester.HotelId is not null);
+    public async Task<FolioView> GetAsync(string reference, Requester requester, CancellationToken ct)
+    {
+        var folio = await ConflictRetry.RunAsync(db, () => folios.LoadAsync(reference, requester, ct));
+        // Les espèces annoncées se montrent avec le compte (« en attente de l'hôtel »), sans y compter.
+        var pendingCash = await db.Settlements.AsNoTracking()
+            .Where(s => s.FolioId == folio.Id && s.Status == SettlementStatus.Pending)
+            .Select(s => new PendingCashView(s.Id, s.Amount, s.CreatedAt))
+            .SingleOrDefaultAsync(ct);
+        return FolioView.Of(folio, forHotel: requester.HotelId is not null, pendingCash);
+    }
 
     public Task<BalanceView> GetBalanceAsync(string reference, CancellationToken ct) =>
         ConflictRetry.RunAsync(db, async () => BalanceView.Of(await folios.LoadAsync(reference, Requester.Service, ct)));

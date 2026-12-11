@@ -20,6 +20,7 @@ public sealed class BillingDbContext(DbContextOptions<BillingDbContext> options)
     public DbSet<Folio> Folios => Set<Folio>();
     public DbSet<FolioEntry> FolioEntries => Set<FolioEntry>();
     public DbSet<AdjustmentRequest> AdjustmentRequests => Set<AdjustmentRequest>();
+    public DbSet<Settlement> Settlements => Set<Settlement>();
     public DbSet<Invoice> Invoices => Set<Invoice>();
     public DbSet<DocumentSequence> DocumentSequences => Set<DocumentSequence>();
     public DbSet<StaffAccess> StaffAccess => Set<StaffAccess>();
@@ -147,6 +148,29 @@ internal sealed class AdjustmentRequestConfiguration : IEntityTypeConfiguration<
 
         // Corrections en attente d'un hôtel (écran du responsable).
         adjustment.HasIndex(a => new { a.EstablishmentId, a.Status });
+    }
+}
+
+internal sealed class SettlementConfiguration : IEntityTypeConfiguration<Settlement>
+{
+    public void Configure(EntityTypeBuilder<Settlement> settlement)
+    {
+        settlement.ToTable("settlement", t => t.HasCheckConstraint("ck_settlement_amount",
+            $"amount > 0 AND amount <= {BillingRules.MaxAmount}"));
+        settlement.HasKey(s => s.Id);
+        settlement.Property(s => s.Id).ValueGeneratedNever();
+        settlement.Property(s => s.ReservationReference).HasMaxLength(64);
+        settlement.Property(s => s.GuestName).HasMaxLength(BillingRules.PayerNameMaxLength);
+        settlement.Property(s => s.Method).HasConversion<string>().HasMaxLength(20);
+        settlement.Property(s => s.Status).HasConversion<string>().HasMaxLength(20);
+        settlement.Property(s => s.Version).IsRowVersion();
+        settlement.HasOne<Folio>().WithMany().HasForeignKey(s => s.FolioId).OnDelete(DeleteBehavior.Restrict);
+
+        // Une seule annonce d'espèces en attente par séjour : deux appuis rapides n'en créent pas deux.
+        settlement.HasIndex(s => s.FolioId).IsUnique().HasFilter("status = 'Pending'")
+            .HasDatabaseName("ux_settlement_pending_per_folio");
+        // Les espèces en attente d'un hôtel (écran Encaissements de Business).
+        settlement.HasIndex(s => new { s.EstablishmentId, s.Status });
     }
 }
 

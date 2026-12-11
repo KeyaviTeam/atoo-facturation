@@ -27,6 +27,10 @@ public sealed class ProblemCodeTests
         { RuleCode.ConcurrentUpdate, "CONCURRENT_UPDATE", 409 },
         { RuleCode.ApiRateLimitExceeded, "API_RATE_LIMIT_EXCEEDED", 429 },
         { RuleCode.StayCancelled, "STAY_CANCELLED", 409 },
+        { RuleCode.SettlementNotFound, "SETTLEMENT_NOT_FOUND", 404 },
+        { RuleCode.NothingDue, "NOTHING_DUE", 409 },
+        { RuleCode.PaymentMethodUnavailable, "PAYMENT_METHOD_UNAVAILABLE", 409 },
+        { RuleCode.SettlementAlreadyDecided, "SETTLEMENT_ALREADY_DECIDED", 409 },
     };
 
     [Theory]

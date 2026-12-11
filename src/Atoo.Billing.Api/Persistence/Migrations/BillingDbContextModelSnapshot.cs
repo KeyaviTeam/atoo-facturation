@@ -511,6 +511,87 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Atoo.Billing.Api.Domain.Settlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("amount");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("decided_at");
+
+                    b.Property<Guid?>("DecidedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("decided_by");
+
+                    b.Property<Guid>("EstablishmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("establishment_id");
+
+                    b.Property<Guid>("FolioId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("folio_id");
+
+                    b.Property<Guid>("GuestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("guest_id");
+
+                    b.Property<string>("GuestName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("guest_name");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("method");
+
+                    b.Property<string>("ReservationReference")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reservation_reference");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_settlement");
+
+                    b.HasIndex("FolioId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_settlement_pending_per_folio")
+                        .HasFilter("status = 'Pending'");
+
+                    b.HasIndex("EstablishmentId", "Status")
+                        .HasDatabaseName("ix_settlement_establishment_id_status");
+
+                    b.ToTable("settlement", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_settlement_amount", "amount > 0 AND amount <= 1000000000");
+                        });
+                });
+
             modelBuilder.Entity("Atoo.Billing.Api.Domain.StaffAccess", b =>
                 {
                     b.Property<Guid>("EstablishmentId")
@@ -740,6 +821,16 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         });
 
                     b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Atoo.Billing.Api.Domain.Settlement", b =>
+                {
+                    b.HasOne("Atoo.Billing.Api.Domain.Folio", null)
+                        .WithMany()
+                        .HasForeignKey("FolioId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_settlement_folio_folio_id");
                 });
 
             modelBuilder.Entity("Atoo.Billing.Api.Domain.Folio", b =>

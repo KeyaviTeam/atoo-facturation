@@ -66,7 +66,8 @@ public sealed partial class ApiExceptionHandler(ILogger<ApiExceptionHandler> log
 
         RuleCode.StayNotFound
             or RuleCode.AdjustmentNotFound
-            or RuleCode.InvoiceNotFound => StatusCodes.Status404NotFound,
+            or RuleCode.InvoiceNotFound
+            or RuleCode.SettlementNotFound => StatusCodes.Status404NotFound,
 
         RuleCode.FolioClosed
             or RuleCode.StayCancelled
@@ -76,6 +77,9 @@ public sealed partial class ApiExceptionHandler(ILogger<ApiExceptionHandler> log
             or RuleCode.AdjustmentAlreadyDecided
             or RuleCode.InvoiceAlreadyCancelled
             or RuleCode.IdempotencyConflict
+            or RuleCode.NothingDue
+            or RuleCode.PaymentMethodUnavailable
+            or RuleCode.SettlementAlreadyDecided
             or RuleCode.ConcurrentUpdate => StatusCodes.Status409Conflict,
 
         RuleCode.ApiRateLimitExceeded => StatusCodes.Status429TooManyRequests,

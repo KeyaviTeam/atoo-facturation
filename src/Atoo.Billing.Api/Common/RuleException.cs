@@ -46,6 +46,13 @@ public enum RuleCode
     /// <summary>Un avoir a déjà annulé cette facture.</summary>
     InvoiceAlreadyCancelled,
 
+    /// <summary>Règlement impossible : le reste dû est nul (ou l'hôtel doit de l'argent).</summary>
+    NothingDue,
+    /// <summary>Ce moyen de paiement n'est pas encore ouvert (pas d'agrégateur branché).</summary>
+    PaymentMethodUnavailable,
+    /// <summary>Le règlement a déjà été confirmé, refusé ou remplacé.</summary>
+    SettlementAlreadyDecided,
+    SettlementNotFound,
     /// <summary>Même identifiant d'origine (service livré) pour une opération différente.</summary>
     IdempotencyConflict,
 

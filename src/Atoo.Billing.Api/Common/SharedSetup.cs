@@ -34,6 +34,9 @@ public static class SharedSetup
         services.AddScoped<FolioLoader>();
         services.AddScoped<FolioService>();
         services.AddScoped<AdjustmentService>();
+        // « Régler » depuis l'appli. Paiement en ligne simulé seulement si Billing:SimulatedOnlinePayments (dev).
+        services.AddScoped<SettlementService>();
+        services.AddOptions<SettlementOptions>().Bind(configuration.GetSection(SettlementOptions.SectionName));
         services.AddScoped<InvoiceService>();
         services.AddScoped<StaffAccessService>();
         services.AddHttpContextAccessor();

@@ -219,6 +219,24 @@ public sealed class Folio
             payment.Provider ?? BillingRules.CodeOf(payment.Method), payment.ProviderReference, recordedBy: null, now);
     }
 
+    /// <summary>
+    /// Un règlement demandé depuis l'application, une fois l'argent là :
+    /// espèces confirmées par la réception, ou paiement en ligne SIMULÉ
+    /// (serveur de dev, en attendant un agrégateur de paiement).
+    /// </summary>
+    /// <remarks>Comme un paiement rapporté, accepté même sur un compte figé : l'argent est arrivé.</remarks>
+    public FolioEntry RecordSettlement(Settlement settlement, Guid? recordedBy, DateTimeOffset now) =>
+        settlement.Method == SettlementMethod.Cash
+            ? Add(EntryKind.Payment, -settlement.Amount, $"Encaissement à la réception ({BillingRules.LabelOf(CounterMethod.Cash)})",
+                SettlementSource(settlement.Id), PaymentChannel.Counter, BillingRules.CodeOf(CounterMethod.Cash),
+                externalReference: null, recordedBy, now)
+            : Add(EntryKind.Payment, -settlement.Amount, $"Paiement en ligne ({SimulatedProvider})",
+                SettlementSource(settlement.Id), PaymentChannel.Online, SimulatedProvider,
+                externalReference: null, recordedBy, now);
+
+    /// <summary>Le « prestataire » des paiements simulés : il se voit sur la note, on ne le confond pas avec de l'argent réel.</summary>
+    public const string SimulatedProvider = "MOCK";
+
     /// <summary>Un remboursement effectué par le service Paiement. Comme un paiement, il dit un fait.</summary>
     public FolioEntry RecordRefund(SentRefund refund, DateTimeOffset now) =>
         Add(EntryKind.Refund, refund.Amount, $"Remboursement ({BillingRules.LabelOf(refund.Method)})",
@@ -269,6 +287,7 @@ public sealed class Folio
     public static string PaymentSource(Guid id) => $"payment:{id}";
     public static string RefundSource(Guid id) => $"refund:{id}";
     public static string AdjustmentSource(Guid id) => $"adjustment:{id}";
+    public static string SettlementSource(Guid id) => $"settlement:{id}";
 
     /// <summary>« 25 000 FCFA » : comme l'affichent les applications.</summary>
     public static string Fcfa(long amount) => amount.ToString("#,0", Format) + " FCFA";
