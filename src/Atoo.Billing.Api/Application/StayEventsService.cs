@@ -8,7 +8,7 @@ namespace Atoo.Billing.Api.Application;
 
 /// <summary>
 /// Ce que les autres services annoncent, porté au compte du séjour :
-/// confirmation, arrivée, départ, annulation, paiements et remboursements.
+/// confirmation, arrivée, prolongation, départ, annulation, paiements et remboursements.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -96,6 +96,64 @@ public sealed partial class StayEventsService(
     {
         (await FolioOfAsync(reservationId, hotelId, ct)).CheckIn(at);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Séjour prolongé : les nuits de plus au compte, le départ avancé. Un
+    /// renvoi, un message ancien ou un départ tardif ne changent rien.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Compte déjà facturé.</b> Une facture émise ne change pas en silence.
+    /// Avec un supplément, le message part en file d'erreur, comme une
+    /// annulation après facture : rien n'est noté comme traité, donc une fois
+    /// l'avoir émis (le compte se rouvre), l'équipe le renvoie et il passe.
+    /// Sans supplément (dates seules), il est simplement signalé et laissé.
+    /// </para>
+    /// <para>
+    /// <b>Séjour annulé.</b> Hébergement ne prolonge qu'un séjour en cours ;
+    /// si cela arrive quand même, c'est signalé et laissé, sans rien inscrire.
+    /// </para>
+    /// </remarks>
+    public async Task ExtendAsync(ExtendedStay extension, CancellationToken ct)
+    {
+        // Même verrou que l'argent : une ligne d'argent s'ajoute au compte.
+        await LockReservationAsync(extension.ReservationId, ct);
+        var folio = await FolioOfAsync(extension.ReservationId, extension.EstablishmentId, ct);
+        if (!string.Equals(folio.ReservationReference, StayReference.Key(extension.Reference), StringComparison.Ordinal))
+        {
+            throw new InvalidMessageException("La référence ne correspond pas à celle de la réservation.");
+        }
+
+        var charge = folio.ExtensionCharge(extension);
+        try
+        {
+            if (!folio.Extend(extension, clock.GetUtcNow()))
+            {
+                return;
+            }
+        }
+        catch (RuleException closed) when (closed.Code == RuleCode.FolioClosed)
+        {
+            if (charge > 0)
+            {
+                LogExtendedAfterInvoice(logger, extension.ReservationId, charge);
+                throw new InvalidMessageException("Prolongation d'un séjour déjà facturé : un avoir est nécessaire avant d'ajouter les nuits.");
+            }
+            LogExtensionDatesIgnored(logger, extension.ReservationId);
+            return;
+        }
+        catch (RuleException cancelled) when (cancelled.Code == RuleCode.StayCancelled)
+        {
+            LogExtensionOfCancelledStay(logger, extension.ReservationId);
+            return;
+        }
+
+        await db.SaveChangesAsync(ct);
+        if (charge > 0)
+        {
+            metrics.EntryRecorded(EntryKind.Stay);
+        }
     }
 
     public async Task CheckOutAsync(Guid hotelId, Guid reservationId, DateTimeOffset at, CancellationToken ct)
@@ -197,6 +255,15 @@ public sealed partial class StayEventsService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Réservation {ReservationId} annulée alors que son compte est facturé : avoir à émettre.")]
     private static partial void LogCancelledAfterInvoice(ILogger logger, Guid reservationId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Réservation {ReservationId} prolongée (+{Charge} FCFA) alors que son compte est facturé : avoir à émettre, puis message à renvoyer.")]
+    private static partial void LogExtendedAfterInvoice(ILogger logger, Guid reservationId, long charge);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Réservation {ReservationId} : nouveau départ sans supplément sur un compte facturé, laissé tel quel.")]
+    private static partial void LogExtensionDatesIgnored(ILogger logger, Guid reservationId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Réservation {ReservationId} : prolongation d'un séjour annulé, ignorée.")]
+    private static partial void LogExtensionOfCancelledStay(ILogger logger, Guid reservationId);
 
     [LoggerMessage(Level = LogLevel.Critical, Message = "Mouvement en attente {SourceKey} : référence différente de la réservation confirmée, laissé en attente.")]
     private static partial void LogEarlyMovementMismatch(ILogger logger, string sourceKey);

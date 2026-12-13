@@ -118,6 +118,55 @@ public sealed class FolioTests
         Assert.Equal(RuleCode.StayCancelled, Refused(() => folio.AddServiceCharge(Guid.NewGuid(), "Bar", 1_000, Now)));
     }
 
+    // --- Prolongation ---------------------------------------------------
+
+    private static ExtendedStay Extension(int addedNights, long total) =>
+        new(Stay.ReservationId, Stay.Reference, Stay.EstablishmentId, Stay.StayTo.AddDays(addedNights), total);
+
+    [Fact]
+    public void Une_prolongation_ajoute_une_ligne_d_ecart_et_avance_le_depart()
+    {
+        var folio = OpenFolio();
+
+        Assert.True(folio.Extend(Extension(addedNights: 1, total: 150_000), Now));
+
+        Assert.Equal([100_000L, 50_000L], folio.Entries.Select(e => e.Amount));
+        Assert.Equal(Folio.ExtensionSource(Stay.ReservationId, 150_000), folio.Entries[^1].SourceKey);
+        Assert.Equal((150_000L, 150_000L, new DateOnly(2026, 12, 6)), (folio.StayPrice, folio.BalanceDue, folio.StayTo));
+    }
+
+    [Theory]
+    [InlineData(0, 100_000)] // départ tardif : même jour, même prix
+    [InlineData(0, 90_000)]  // total plus bas : message ancien
+    [InlineData(-1, 100_000)] // départ plus tôt : message ancien
+    public void Ce_qui_ne_monte_ni_le_prix_ni_le_depart_ne_change_rien(int addedNights, long total)
+    {
+        var folio = OpenFolio();
+        var revision = folio.Revision;
+
+        Assert.False(folio.Extend(Extension(addedNights, total), Now));
+
+        Assert.Single(folio.Entries);
+        Assert.Equal((revision, 100_000L, new DateOnly(2026, 12, 5)), (folio.Revision, folio.StayPrice, folio.StayTo));
+    }
+
+    [Fact]
+    public void Une_prolongation_ne_touche_pas_un_compte_facture_ni_un_sejour_annule()
+    {
+        var invoiced = OpenFolio();
+        AtCounter(invoiced, 100_000);
+        invoiced.Close();
+        var cancelled = OpenFolio();
+        cancelled.Cancel(Cancellation(0, 0), Now);
+
+        Assert.Equal(RuleCode.FolioClosed, Refused(() => invoiced.Extend(Extension(1, 150_000), Now)));
+        Assert.Equal(RuleCode.StayCancelled, Refused(() => cancelled.Extend(Extension(1, 150_000), Now)));
+        Assert.Equal((100_000L, 0L), (invoiced.TotalCharges, invoiced.BalanceDue));
+        Assert.Equal(0, cancelled.TotalCharges);
+        // Un renvoi déjà sans effet reste sans effet, même sur un compte facturé.
+        Assert.False(invoiced.Extend(Extension(0, 100_000), Now));
+    }
+
     [Fact]
     public void Paiements_et_services_suivent_la_regle_des_signes()
     {

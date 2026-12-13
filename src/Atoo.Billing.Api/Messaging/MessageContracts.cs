@@ -131,6 +131,34 @@ internal sealed record StayCheckedInV1(Guid ReservationId, Guid EstablishmentId,
 /// <summary><c>stay.checked_out.v1</c></summary>
 internal sealed record StayCheckedOutV1(Guid ReservationId, Guid EstablishmentId, DateTimeOffset CheckedOutAt);
 
+/// <summary><c>stay.extended.v1</c></summary>
+/// <remarks>
+/// <c>departureAt</c> (l'heure de départ) n'est pas lu : la facturation ne
+/// tient que le jour de départ. <c>addedNights</c> et <c>addedAmount</c> sont
+/// vérifiés mais seul <c>totalAmount</c> fait foi pour le compte.
+/// </remarks>
+internal sealed record StayExtendedV1(
+    Guid ReservationId, string Reference, Guid EstablishmentId, DateOnly CheckOut,
+    bool LateCheckout, int AddedNights, long AddedAmount, long TotalAmount, string Currency)
+{
+    public ExtendedStay ToFact()
+    {
+        MessageData.Xof(Currency);
+        MessageData.Amount(AddedAmount, "addedAmount");
+        if (AddedNights < 0)
+        {
+            throw new InvalidMessageException("addedNights négatif.");
+        }
+        if (AddedAmount > TotalAmount)
+        {
+            throw new InvalidMessageException("addedAmount supérieur à totalAmount.");
+        }
+        return new ExtendedStay(
+            MessageData.Id(ReservationId, "reservationId"), MessageData.Reference(Reference), MessageData.Id(EstablishmentId, "establishmentId"),
+            CheckOut, MessageData.Amount(TotalAmount, "totalAmount"));
+    }
+}
+
 /// <summary><c>payment.succeeded.v1</c></summary>
 internal sealed record PaymentSucceededV1(
     Guid PaymentId, Guid ReservationId, string Channel, string Method, string? Provider, string? ProviderReference,

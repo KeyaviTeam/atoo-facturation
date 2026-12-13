@@ -360,6 +360,7 @@ par `atoo-infra` ; le service n'en déclare aucune.
 | --- | --- | --- |
 | `billing.reservation-events` | `reservation.confirmed` | Ouvre le compte au prix `totalAmount` (`paidAmount` est ignoré : l'argent vient des messages de Paiement), et y porte l'argent arrivé avant |
 | | `stay.checked_in` | Séjour `CHECKED_IN` |
+| | `stay.extended` | Prix porté à `totalAmount` par une ligne `STAY` d'écart (jamais à la baisse : message ancien ou renvoi sans effet), départ avancé à `checkOut` ; départ tardif sans prix : rien ne change (l'heure n'est pas tenue). Compte déjà facturé : file d'erreur, à renvoyer après l'avoir |
 | | `stay.checked_out` | Séjour `CHECKED_OUT` : le voyageur peut émettre sa facture |
 | | `reservation.cancelled` | Séjour `CANCELLED` ; prix ramené à `paidAmount − refundAmount` (frais retenus, facturables) ; plus de services |
 | `billing.payment-events` | `payment.succeeded` | Ligne `PAYMENT` (`ONLINE` ou `COUNTER`) |

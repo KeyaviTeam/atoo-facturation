@@ -55,6 +55,7 @@ public sealed class MessageProcessor(BillingDbContext db, StayEventsService stay
             var data = MessageData.Read<StayCheckedOutV1>(m);
             return stays.CheckOutAsync(MessageData.Id(data.EstablishmentId, "establishmentId"), MessageData.Id(data.ReservationId, "reservationId"), data.CheckedOutAt, ct);
         }),
+        ["stay.extended"] = (1, (m, ct) => stays.ExtendAsync(MessageData.Read<StayExtendedV1>(m).ToFact(), ct)),
         ["payment.succeeded"] = (1, (m, ct) => stays.RecordPaymentAsync(MessageData.Read<PaymentSucceededV1>(m).ToFact(), ct)),
         ["payment.refunded"] = (1, (m, ct) => stays.RecordRefundAsync(MessageData.Read<PaymentRefundedV1>(m).ToFact(), ct)),
         ["staff.access.updated"] = (1, async (m, ct) =>

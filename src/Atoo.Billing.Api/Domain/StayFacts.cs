@@ -32,6 +32,18 @@ public sealed record CancelledStay(Guid ReservationId, long PaidAmount, long Ref
     public long Retained => PaidAmount - RefundAmount;
 }
 
+/// <summary>
+/// Séjour en cours prolongé par l'hôtel (Hébergement) : nuits de plus dans les
+/// mêmes chambres, ou départ tardif (même jour, sans nuit ni prix).
+/// </summary>
+/// <param name="StayTo">Nouveau jour de départ (inchangé pour un départ tardif).</param>
+/// <param name="TotalAmount">
+/// Nouveau total de la réservation en FCFA : c'est LUI qui fait foi (le montant
+/// ajouté n'est qu'indicatif). Une prolongation manquée est ainsi rattrapée
+/// par la suivante, et une ancienne arrivée en retard ne baisse rien.
+/// </param>
+public sealed record ExtendedStay(Guid ReservationId, string Reference, Guid EstablishmentId, DateOnly StayTo, long TotalAmount);
+
 /// <summary>Argent reçu, rapporté par le service Paiement (en ligne ou au comptoir).</summary>
 /// <param name="Method">Moyen de paiement (MOBILE_MONEY, CARD, CASH, BANK_TRANSFER).</param>
 /// <param name="Provider">Prestataire (WAVE…), <c>null</c> au comptoir.</param>

@@ -109,6 +109,10 @@ public sealed class BillingScenario : IDisposable
     /// <summary><c>stay.checked_out</c> : le voyageur est parti, il peut obtenir sa facture.</summary>
     public Task<MessageOutcome> CheckOut() => Api.PublishAsync("stay.checked_out", TestMessages.CheckedOut(Stay));
 
+    /// <summary><c>stay.extended</c> : l'hôtel prolonge le séjour (sans nuit : départ tardif).</summary>
+    public Task<MessageOutcome> Extend(int addedNights, long addedAmount, long total) =>
+        Api.PublishAsync("stay.extended", TestMessages.Extended(Stay, addedNights, addedAmount, total));
+
     public Task<MessageOutcome> Cancel(long paid, long refund) =>
         Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(Stay, paid, refund));
 

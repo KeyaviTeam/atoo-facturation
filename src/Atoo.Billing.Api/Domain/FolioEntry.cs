@@ -7,7 +7,7 @@ namespace Atoo.Billing.Api.Domain;
 /// </remarks>
 public enum EntryKind
 {
-    /// <summary>Les nuits, au prix de la réservation confirmée (ou l'écart des frais retenus après une annulation).</summary>
+    /// <summary>Les nuits, au prix de la réservation confirmée (ou l'écart d'une prolongation, ou des frais retenus après une annulation).</summary>
     Stay,
 
     /// <summary>Un service livré (commande en chambre…), toujours positif.</summary>

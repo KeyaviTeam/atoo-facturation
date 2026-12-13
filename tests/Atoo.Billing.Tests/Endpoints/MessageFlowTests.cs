@@ -132,6 +132,7 @@ public sealed class MessageFlowTests(PostgresFixture database)
     [InlineData("reservation.cancelled")]
     [InlineData("stay.checked_in")]
     [InlineData("stay.checked_out")]
+    [InlineData("stay.extended")]
     public async Task Une_etape_du_sejour_avant_sa_confirmation_est_reessayee_plus_tard(string type)
     {
         using var s = new BillingScenario(database);
@@ -140,6 +141,7 @@ public sealed class MessageFlowTests(PostgresFixture database)
         {
             "reservation.cancelled" => TestMessages.Cancelled(stay, 0, 0),
             "stay.checked_in" => TestMessages.CheckedIn(stay),
+            "stay.extended" => TestMessages.Extended(stay, addedNights: 1, addedAmount: 50_000, total: 150_000),
             _ => TestMessages.CheckedOut(stay),
         };
         var message = TestMessages.Envelope(type, data);
@@ -178,6 +180,169 @@ public sealed class MessageFlowTests(PostgresFixture database)
         await s.Cancel(paid: 0, refund: 0);
 
         Assert.Equal(0, (await s.HotelFolioViewAsync()).TotalCharges);
+    }
+
+    // --- Prolongation ---------------------------------------------------
+
+    [Fact]
+    public async Task Une_prolongation_ajoute_les_nuits_et_augmente_le_reste_du()
+    {
+        using var s = new BillingScenario(database);
+        await s.CheckIn();
+        await s.OnlinePay(30_000);
+
+        Assert.Equal(MessageOutcome.Processed, await s.Extend(addedNights: 1, addedAmount: 50_000, total: 150_000));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((150_000L, 30_000L, 120_000L), (folio.TotalCharges, folio.TotalPaid, folio.BalanceDue));
+        Assert.Equal(new DateOnly(2026, 12, 6), folio.StayTo);
+        Assert.Equal([EntryKind.Stay, EntryKind.Payment, EntryKind.Stay], folio.Entries.Select(e => e.Kind));
+        Assert.Equal("Prolongation jusqu'au 06/12/2026 (1 nuit de plus)", folio.Entries[^1].Description);
+
+        // « Ma facture » côté voyageur : même reste dû, même départ.
+        var seenByGuest = await (await s.GuestFolio()).ReadAsync<Atoo.Billing.Api.Endpoints.FolioView>();
+        Assert.Equal((120_000L, new DateOnly(2026, 12, 6)), (seenByGuest.BalanceDue, seenByGuest.StayTo));
+    }
+
+    [Fact]
+    public async Task Un_depart_tardif_ne_change_aucun_montant()
+    {
+        using var s = new BillingScenario(database);
+        await s.CheckIn();
+
+        Assert.Equal(MessageOutcome.Processed, await s.Extend(addedNights: 0, addedAmount: 0, total: 100_000));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((100_000L, 100_000L), (folio.TotalCharges, folio.BalanceDue));
+        Assert.Equal(new DateOnly(2026, 12, 5), folio.StayTo);
+        Assert.Single(folio.Entries);
+    }
+
+    [Fact]
+    public async Task Une_prolongation_renvoyee_ne_compte_qu_une_fois()
+    {
+        using var s = new BillingScenario(database);
+        var data = TestMessages.Extended(s.Stay, addedNights: 1, addedAmount: 50_000, total: 150_000);
+        var message = TestMessages.Envelope("stay.extended", data);
+
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync(message));
+        Assert.Equal(MessageOutcome.Duplicate, await s.Api.PublishAsync(message));
+        // Le même fait republié (nouveau messageId) : déjà porté, rien de plus.
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync("stay.extended", data));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal(150_000, folio.TotalCharges);
+        Assert.Equal(2, folio.Entries.Count(e => e.Kind == EntryKind.Stay));
+    }
+
+    [Fact]
+    public async Task Une_ancienne_prolongation_arrivee_apres_la_suivante_ne_baisse_rien()
+    {
+        using var s = new BillingScenario(database);
+
+        // La première prolongation (1 nuit, total 150 000) a été manquée ou
+        // arrive en retard : la seconde (total 200 000) la rattrape seule.
+        await s.Extend(addedNights: 2, addedAmount: 50_000, total: 200_000);
+        Assert.Equal(MessageOutcome.Processed, await s.Extend(addedNights: 1, addedAmount: 50_000, total: 150_000));
+        Assert.Equal(MessageOutcome.Processed, await s.Extend(addedNights: 0, addedAmount: 0, total: 100_000));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((200_000L, new DateOnly(2026, 12, 7)), (folio.TotalCharges, folio.StayTo));
+        Assert.Equal(2, folio.Entries.Count);
+        Assert.Equal("Prolongation jusqu'au 07/12/2026 (2 nuits de plus)", folio.Entries[^1].Description);
+    }
+
+    [Fact]
+    public async Task Deux_prolongations_successives_s_additionnent()
+    {
+        using var s = new BillingScenario(database);
+
+        await s.Extend(addedNights: 1, addedAmount: 50_000, total: 150_000);
+        await s.Extend(addedNights: 2, addedAmount: 50_000, total: 200_000);
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((200_000L, 200_000L, new DateOnly(2026, 12, 7)), (folio.TotalCharges, folio.BalanceDue, folio.StayTo));
+        Assert.Equal([100_000L, 50_000L, 50_000L], folio.Entries.Select(e => e.Amount));
+    }
+
+    [Fact]
+    public async Task Une_prolongation_d_un_sejour_facture_part_en_file_d_erreur_sans_toucher_a_la_facture()
+    {
+        var hotel = Guid.NewGuid();
+        using var s = new BillingScenario(database, hotel: hotel);
+        s.MoveStaffTo(hotel);
+        await s.SettleAsync();
+        var invoice = await (await s.HotelIssueInvoice()).ReadAsync<Atoo.Billing.Api.Endpoints.InvoiceView>();
+        var message = TestMessages.Envelope("stay.extended", TestMessages.Extended(s.Stay, addedNights: 1, addedAmount: 50_000, total: 150_000));
+
+        await Assert.ThrowsAsync<InvalidMessageException>(() => s.Api.PublishAsync(message));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((FolioStatus.Invoiced, 100_000L, 0L), (folio.Status, folio.TotalCharges, folio.BalanceDue));
+        Assert.Equal(new DateOnly(2026, 12, 5), folio.StayTo);
+        var issued = await (await s.Receptionist.GetAsync($"{BillingScenario.Prefix}/hotel/invoices/{invoice.Id}"))
+            .ReadAsync<Atoo.Billing.Api.Endpoints.InvoiceView>();
+        Assert.Equal((invoice.TotalCharges, invoice.StayTo), (issued.TotalCharges, issued.StayTo));
+
+        // Rien n'a été noté comme traité : après l'avoir (compte rouvert), le
+        // même message, renvoyé depuis la file d'erreur, passe.
+        (await s.CreditNote(invoice.Id, "Séjour prolongé")).EnsureSuccessStatusCode();
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync(message));
+        var reopened = await s.HotelFolioViewAsync();
+        Assert.Equal((FolioStatus.Open, 150_000L, 50_000L), (reopened.Status, reopened.TotalCharges, reopened.BalanceDue));
+    }
+
+    [Fact]
+    public async Task Un_depart_tardif_sur_un_sejour_facture_ne_change_rien()
+    {
+        var hotel = Guid.NewGuid();
+        using var s = new BillingScenario(database, hotel: hotel);
+        s.MoveStaffTo(hotel);
+        await s.SettleAsync();
+        (await s.HotelIssueInvoice()).EnsureSuccessStatusCode();
+
+        Assert.Equal(MessageOutcome.Processed, await s.Extend(addedNights: 0, addedAmount: 0, total: 100_000));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((FolioStatus.Invoiced, 100_000L, 0L), (folio.Status, folio.TotalCharges, folio.BalanceDue));
+    }
+
+    [Fact]
+    public async Task Une_prolongation_d_un_sejour_annule_est_ignoree()
+    {
+        using var s = new BillingScenario(database);
+        await s.Cancel(paid: 0, refund: 0);
+
+        Assert.Equal(MessageOutcome.Processed, await s.Extend(addedNights: 1, addedAmount: 50_000, total: 150_000));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((StayStatus.Cancelled, 0L, new DateOnly(2026, 12, 5)), (folio.StayStatus, folio.TotalCharges, folio.StayTo));
+    }
+
+    [Fact]
+    public async Task Une_prolongation_annoncee_par_un_autre_hotel_ou_sous_une_autre_reference_part_en_file_d_erreur()
+    {
+        using var s = new BillingScenario(database);
+
+        await Assert.ThrowsAsync<InvalidMessageException>(() => s.Api.PublishAsync("stay.extended",
+            TestMessages.Extended(s.Stay, addedNights: 1, addedAmount: 50_000, total: 150_000, hotel: Guid.NewGuid())));
+        await Assert.ThrowsAsync<InvalidMessageException>(() => s.Api.PublishAsync("stay.extended",
+            TestMessages.Extended(s.Stay, addedNights: 1, addedAmount: 50_000, total: 150_000, reference: TestStays.NewReference())));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((100_000L, new DateOnly(2026, 12, 5)), (folio.TotalCharges, folio.StayTo));
+    }
+
+    [Fact]
+    public async Task Le_compte_prolonge_reste_invisible_d_un_autre_hotel_et_d_un_autre_voyageur()
+    {
+        using var s = new BillingScenario(database);
+        await s.Extend(addedNights: 1, addedAmount: 50_000, total: 150_000);
+        using var stranger = s.Api.ClientFor(TestTokens.Client(Guid.NewGuid().ToString()));
+
+        Assert.Equal(HttpStatusCode.NotFound, (await s.GuestFolio(stranger)).StatusCode);
+        s.MoveStaffTo(Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.NotFound, (await s.HotelFolio()).StatusCode);
     }
 
     // --- Messages qui se contredisent ou mal formés ------------------------
@@ -301,6 +466,7 @@ public sealed class MessageFlowTests(PostgresFixture database)
         var stay = TestStays.Stay();
         var payment = TestStays.Online(stay, 1_000);
         var ok = Dict(TestMessages.Succeeded(payment));
+        var extended = Dict(TestMessages.Extended(stay, addedNights: 1, addedAmount: 50_000, total: 150_000));
         return new()
         {
             { "payment.succeeded", With(ok, "currency", "EUR") },
@@ -319,6 +485,14 @@ public sealed class MessageFlowTests(PostgresFixture database)
             { "reservation.confirmed", TestMessages.Confirmed(stay, currency: "EUR") },
             { "reservation.confirmed", TestMessages.Confirmed(stay with { StayTo = stay.StayFrom }) },
             { "reservation.confirmed", TestMessages.Confirmed(stay with { GuestName = "  " }) },
+            { "stay.extended", With(extended, "currency", "EUR") },
+            { "stay.extended", With(extended, "totalAmount", -1) },
+            { "stay.extended", With(extended, "totalAmount", 1_000_000_001L) },
+            { "stay.extended", With(extended, "addedAmount", 200_000) },
+            { "stay.extended", With(extended, "addedNights", -1) },
+            { "stay.extended", With(extended, "reference", "../../etc") },
+            { "stay.extended", With(extended, "reservationId", Guid.Empty) },
+            { "stay.extended", Without(extended, "totalAmount") },
         };
     }
 

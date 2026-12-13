@@ -191,6 +191,66 @@ public sealed class Folio
         return true;
     }
 
+    /// <summary>
+    /// Ce qu'une prolongation ajoute au prix du séjour : l'écart entre le
+    /// nouveau total de la réservation et le prix déjà porté. Jamais négatif :
+    /// une prolongation ne fait pas baisser le compte.
+    /// </summary>
+    public long ExtensionCharge(ExtendedStay extension) => Math.Max(0, extension.TotalAmount - StayPrice);
+
+    /// <summary>
+    /// Séjour prolongé par l'hôtel : les nuits de plus s'ajoutent par une ligne
+    /// d'écart (la ligne d'origine reste), et le jour de départ avance.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Le prix et le départ ne font que MONTER : un message ancien qui arrive
+    /// après un plus récent (total plus bas, départ plus tôt), un renvoi, ou un
+    /// départ tardif (même jour, sans prix) ne changent rien.
+    /// </para>
+    /// <para>
+    /// Refusé sur un compte facturé (<see cref="RuleCode.FolioClosed"/>) : une
+    /// facture émise ne change pas en silence, il faut d'abord un avoir. Refusé
+    /// aussi sur un séjour annulé (<see cref="RuleCode.StayCancelled"/>).
+    /// </para>
+    /// </remarks>
+    /// <returns>Faux : rien à changer (déjà porté, message ancien ou départ tardif).</returns>
+    public bool Extend(ExtendedStay extension, DateTimeOffset now)
+    {
+        var charge = ExtensionCharge(extension);
+        var addedNights = extension.StayTo.DayNumber - StayTo.DayNumber;
+        if (charge == 0 && addedNights <= 0)
+        {
+            return false;
+        }
+        if (StayStatus == StayStatus.Cancelled)
+        {
+            throw new RuleException(RuleCode.StayCancelled, "Ce séjour est annulé : il ne peut pas être prolongé.");
+        }
+        EnsureOpen();
+
+        if (charge > 0)
+        {
+            // Libellé tiré des dates du compte, pas du nombre de nuits du message :
+            // si une prolongation a été manquée, la suivante la rattrape et le
+            // libellé reste juste.
+            var label = addedNights > 0
+                ? $"Prolongation jusqu'au {Day(extension.StayTo)} ({addedNights} nuit{(addedNights > 1 ? "s" : string.Empty)} de plus)"
+                : "Prolongation du séjour";
+            // Une origine par palier de total : le même palier ne peut être porté
+            // deux fois (index unique), même par deux messages différents.
+            Add(EntryKind.Stay, charge, label, ExtensionSource(ReservationId, extension.TotalAmount),
+                channel: null, method: null, externalReference: null, recordedBy: null, now);
+            StayPrice += charge;
+        }
+        if (addedNights > 0)
+        {
+            StayTo = extension.StayTo;
+        }
+        Revision++;
+        return true;
+    }
+
     /// <summary>Un service livré pendant le séjour, rapporté par le service Services du séjour.</summary>
     public FolioEntry AddServiceCharge(Guid sourceId, string? description, long? amount, DateTimeOffset now)
     {
@@ -283,6 +343,7 @@ public sealed class Folio
     // Origines des lignes, en un seul endroit : le format fait l'unicité en base.
     public static string StaySource(Guid reservationId) => $"stay:{reservationId}";
     public static string CancellationSource(Guid reservationId) => $"cancellation:{reservationId}";
+    public static string ExtensionSource(Guid reservationId, long totalAmount) => $"extension:{reservationId}:{totalAmount}";
     public static string ServiceSource(Guid id) => $"service:{id}";
     public static string PaymentSource(Guid id) => $"payment:{id}";
     public static string RefundSource(Guid id) => $"refund:{id}";

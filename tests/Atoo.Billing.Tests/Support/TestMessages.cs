@@ -63,6 +63,33 @@ public static class TestMessages
         rooms = Array.Empty<object>(),
     };
 
+    /// <summary>
+    /// <c>stay.extended</c> : départ repoussé de <paramref name="addedNights"/>
+    /// nuits après le départ CONFIRMÉ du séjour, au nouveau total
+    /// <paramref name="total"/>. Sans nuit, c'est un départ tardif (même jour,
+    /// heure plus tardive).
+    /// </summary>
+    public static object Extended(
+        ConfirmedStay stay, int addedNights, long addedAmount, long total, Guid? hotel = null, string? reference = null)
+    {
+        var checkOut = stay.StayTo.AddDays(addedNights);
+        return new
+        {
+            reservationId = stay.ReservationId,
+            reference = reference ?? stay.Reference,
+            establishmentId = hotel ?? stay.EstablishmentId,
+            clientSubject = stay.GuestId,
+            checkOut,
+            departureAt = new DateTimeOffset(checkOut.ToDateTime(new TimeOnly(addedNights == 0 ? 15 : 11, 0)), TimeSpan.Zero),
+            lateCheckout = addedNights == 0,
+            addedNights,
+            addedAmount,
+            totalAmount = total,
+            currency = "XOF",
+            establishment = new { name = stay.EstablishmentName, email = "reception@example.test" },
+        };
+    }
+
     public static object CheckedOut(ConfirmedStay stay, Guid? hotel = null) => new
     {
         reservationId = stay.ReservationId,
