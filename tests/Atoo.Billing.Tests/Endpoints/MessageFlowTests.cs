@@ -205,6 +205,27 @@ public sealed class MessageFlowTests(PostgresFixture database)
     }
 
     [Fact]
+    public async Task Une_arrivee_avancee_ajoute_la_nuit_et_change_le_jour_d_arrivee()
+    {
+        using var s = new BillingScenario(database);
+        var earlier = s.Stay.StayFrom.AddDays(-1);
+        var data = new Dictionary<string, object?>(Dict(TestMessages.Extended(s.Stay, addedNights: 0, addedAmount: 50_000, total: 150_000)))
+        {
+            ["checkIn"] = earlier,
+            ["addedNights"] = 1,
+        };
+
+        // Avant l'arrivée du client, et publié deux fois : une seule nuit portée.
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync("stay.extended", data));
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync("stay.extended", data));
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal((150_000L, earlier, s.Stay.StayTo), (folio.TotalCharges, folio.StayFrom, folio.StayTo));
+        Assert.Equal(2, folio.Entries.Count);
+        Assert.Equal($"Arrivée avancée au {earlier:dd/MM/yyyy} (1 nuit de plus)", folio.Entries[^1].Description);
+    }
+
+    [Fact]
     public async Task Un_depart_tardif_ne_change_aucun_montant()
     {
         using var s = new BillingScenario(database);

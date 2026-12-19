@@ -42,7 +42,9 @@ public sealed record CancelledStay(Guid ReservationId, long PaidAmount, long Ref
 /// ajouté n'est qu'indicatif). Une prolongation manquée est ainsi rattrapée
 /// par la suivante, et une ancienne arrivée en retard ne baisse rien.
 /// </param>
-public sealed record ExtendedStay(Guid ReservationId, string Reference, Guid EstablishmentId, DateOnly StayTo, long TotalAmount);
+/// <param name="StayFrom">Nouveau jour d'arrivée, quand le client est venu avant sa date ; sinon <c>null</c>.</param>
+public sealed record ExtendedStay(
+    Guid ReservationId, string Reference, Guid EstablishmentId, DateOnly StayTo, long TotalAmount, DateOnly? StayFrom = null);
 
 /// <summary>Argent reçu, rapporté par le service Paiement (en ligne ou au comptoir).</summary>
 /// <param name="Method">Moyen de paiement (MOBILE_MONEY, CARD, CASH, BANK_TRANSFER).</param>

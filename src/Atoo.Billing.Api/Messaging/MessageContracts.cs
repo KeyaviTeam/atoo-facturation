@@ -139,7 +139,7 @@ internal sealed record StayCheckedOutV1(Guid ReservationId, Guid EstablishmentId
 /// </remarks>
 internal sealed record StayExtendedV1(
     Guid ReservationId, string Reference, Guid EstablishmentId, DateOnly CheckOut,
-    bool LateCheckout, int AddedNights, long AddedAmount, long TotalAmount, string Currency)
+    bool LateCheckout, int AddedNights, long AddedAmount, long TotalAmount, string Currency, DateOnly? CheckIn = null)
 {
     public ExtendedStay ToFact()
     {
@@ -153,9 +153,13 @@ internal sealed record StayExtendedV1(
         {
             throw new InvalidMessageException("addedAmount supérieur à totalAmount.");
         }
+        if (CheckIn is { } arrival && arrival >= CheckOut)
+        {
+            throw new InvalidMessageException("checkOut doit suivre checkIn.");
+        }
         return new ExtendedStay(
             MessageData.Id(ReservationId, "reservationId"), MessageData.Reference(Reference), MessageData.Id(EstablishmentId, "establishmentId"),
-            CheckOut, MessageData.Amount(TotalAmount, "totalAmount"));
+            CheckOut, MessageData.Amount(TotalAmount, "totalAmount"), CheckIn);
     }
 }
 

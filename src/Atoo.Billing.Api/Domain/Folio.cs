@@ -219,7 +219,9 @@ public sealed class Folio
     {
         var charge = ExtensionCharge(extension);
         var addedNights = extension.StayTo.DayNumber - StayTo.DayNumber;
-        if (charge == 0 && addedNights <= 0)
+        // Client arrivé avant sa date : l'arrivée ne fait que reculer, elle aussi.
+        var earlierNights = extension.StayFrom is { } arrival ? Math.Max(0, StayFrom.DayNumber - arrival.DayNumber) : 0;
+        if (charge == 0 && addedNights <= 0 && earlierNights == 0)
         {
             return false;
         }
@@ -234,7 +236,9 @@ public sealed class Folio
             // Libellé tiré des dates du compte, pas du nombre de nuits du message :
             // si une prolongation a été manquée, la suivante la rattrape et le
             // libellé reste juste.
-            var label = addedNights > 0
+            var label = earlierNights > 0
+                ? $"Arrivée avancée au {Day(extension.StayFrom!.Value)} ({earlierNights} nuit{(earlierNights > 1 ? "s" : string.Empty)} de plus)"
+                : addedNights > 0
                 ? $"Prolongation jusqu'au {Day(extension.StayTo)} ({addedNights} nuit{(addedNights > 1 ? "s" : string.Empty)} de plus)"
                 : "Prolongation du séjour";
             // Une origine par palier de total : le même palier ne peut être porté
@@ -246,6 +250,10 @@ public sealed class Folio
         if (addedNights > 0)
         {
             StayTo = extension.StayTo;
+        }
+        if (earlierNights > 0)
+        {
+            StayFrom = extension.StayFrom!.Value;
         }
         Revision++;
         return true;
