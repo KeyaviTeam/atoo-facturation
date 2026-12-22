@@ -73,11 +73,45 @@ public sealed partial class StayEventsService(
             metrics.EntryRecorded(movement.ApplyTo(folio, now).Kind);
             db.EarlyMovements.Remove(movement);
         }
+
+        // Annulée avant que sa confirmation n'arrive : le compte s'ouvre déjà annulé.
+        var cancelled = await db.EarlyCancellations.SingleOrDefaultAsync(c => c.ReservationId == stay.ReservationId, ct);
+        if (cancelled is not null)
+        {
+            if (cancelled.EstablishmentId != stay.EstablishmentId)
+            {
+                LogOwnerChanged(logger, stay.ReservationId);
+                throw new InvalidMessageException("Hôtel différent de celui de l'annulation déjà reçue.");
+            }
+            folio.Cancel(cancelled.ToFact(), now);
+            db.EarlyCancellations.Remove(cancelled);
+        }
         await db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Annulation : portée au compte. Sans compte et sans argent (le voyageur
+    /// a renoncé avant la confirmation), elle est seulement notée.
+    /// </summary>
     public async Task CancelAsync(Guid hotelId, CancelledStay cancellation, CancellationToken ct)
     {
+        await LockReservationAsync(cancellation.ReservationId, ct);
+        if (await IsCancelledBeforeOpeningAsync(cancellation, ct))
+        {
+            var known = await db.EarlyCancellations.AsNoTracking().SingleOrDefaultAsync(c => c.ReservationId == cancellation.ReservationId, ct);
+            if (known is null)
+            {
+                db.EarlyCancellations.Add(EarlyCancellation.Of(hotelId, cancellation));
+                await db.SaveChangesAsync(ct);
+            }
+            else if (known.EstablishmentId != hotelId)
+            {
+                LogOwnerChanged(logger, cancellation.ReservationId);
+                throw new InvalidMessageException("Hôtel différent de celui de l'annulation déjà reçue.");
+            }
+            return;
+        }
+
         var folio = await FolioOfAsync(cancellation.ReservationId, hotelId, ct);
         try
         {
@@ -214,6 +248,15 @@ public sealed partial class StayEventsService(
         await db.SaveChangesAsync(ct);
         metrics.EntryRecorded(entry.Kind);
     }
+
+    /// <summary>
+    /// Ni compte, ni argent annoncé, ni argent en attente. Dès qu'il y a de
+    /// l'argent, l'annulation suit le chemin normal : réessayée, puis signalée.
+    /// </summary>
+    private async Task<bool> IsCancelledBeforeOpeningAsync(CancelledStay cancellation, CancellationToken ct) =>
+        cancellation.PaidAmount == 0
+        && !await db.Folios.AnyAsync(f => f.ReservationId == cancellation.ReservationId, ct)
+        && !await db.EarlyMovements.AnyAsync(m => m.ReservationId == cancellation.ReservationId, ct);
 
     /// <summary>Le compte d'une réservation, dans l'hôtel annoncé par le message.</summary>
     private async Task<Folio> FolioOfAsync(Guid reservationId, Guid hotelId, CancellationToken ct)

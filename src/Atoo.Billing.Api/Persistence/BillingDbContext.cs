@@ -25,6 +25,7 @@ public sealed class BillingDbContext(DbContextOptions<BillingDbContext> options)
     public DbSet<DocumentSequence> DocumentSequences => Set<DocumentSequence>();
     public DbSet<StaffAccess> StaffAccess => Set<StaffAccess>();
     public DbSet<EarlyMovement> EarlyMovements => Set<EarlyMovement>();
+    public DbSet<EarlyCancellation> EarlyCancellations => Set<EarlyCancellation>();
     public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
     public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
 
@@ -258,6 +259,17 @@ internal sealed class EarlyMovementConfiguration : IEntityTypeConfiguration<Earl
         movement.HasIndex(m => m.SourceKey).IsUnique();
         // Retrouvés à la confirmation de leur réservation.
         movement.HasIndex(m => m.ReservationId);
+    }
+}
+
+internal sealed class EarlyCancellationConfiguration : IEntityTypeConfiguration<EarlyCancellation>
+{
+    public void Configure(EntityTypeBuilder<EarlyCancellation> cancellation)
+    {
+        cancellation.ToTable("early_cancellation");
+        // Une réservation ne s'annule qu'une fois.
+        cancellation.HasKey(c => c.ReservationId);
+        cancellation.Property(c => c.ReservationId).ValueGeneratedNever();
     }
 }
 

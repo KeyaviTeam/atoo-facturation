@@ -362,7 +362,7 @@ par `atoo-infra` ; le service n'en déclare aucune.
 | | `stay.checked_in` | Séjour `CHECKED_IN` |
 | | `stay.extended` | Prix porté à `totalAmount` par une ligne `STAY` d'écart (jamais à la baisse : message ancien ou renvoi sans effet), départ avancé à `checkOut` ; avec `checkIn` (client arrivé avant sa date), l'arrivée recule et la ligne dit « Arrivée avancée au … » ; départ tardif sans prix : rien ne change (l'heure n'est pas tenue). Compte déjà facturé : file d'erreur, à renvoyer après l'avoir |
 | | `stay.checked_out` | Séjour `CHECKED_OUT` : le voyageur peut émettre sa facture |
-| | `reservation.cancelled` | Séjour `CANCELLED` ; prix ramené à `paidAmount − refundAmount` (frais retenus, facturables) ; plus de services |
+| | `reservation.cancelled` | Séjour `CANCELLED` ; prix ramené à `paidAmount − refundAmount` (frais retenus, facturables) ; plus de services. Sans compte et sans argent (annulée avant sa confirmation) : seulement notée, aucun compte ouvert |
 | `billing.payment-events` | `payment.succeeded` | Ligne `PAYMENT` (`ONLINE` ou `COUNTER`) |
 | | `payment.refunded` | Ligne `REFUND` |
 | `billing.catalogue-events` | `staff.access.updated` | Copie locale des droits du personnel |
@@ -374,8 +374,10 @@ confirmation à RabbitMQ n'est envoyée qu'après l'écriture en base.
 
 **Dans le désordre.** Un paiement ou un remboursement arrivé avant
 `reservation.confirmed` attend, invisible de tous, puis est porté au compte à
-la confirmation. Une arrivée, un départ ou une annulation reçus avant la
-confirmation sont réessayés plus tard.
+la confirmation. Une annulation sans argent est notée : si la confirmation
+arrive après, le compte s'ouvre déjà annulé. Une arrivée, un départ ou une
+annulation avec de l'argent, reçus avant la confirmation, sont réessayés plus
+tard.
 
 **File d'erreur** (`<file>.dlq`), sans nouvel essai : enveloppe illisible,
 version inconnue, champ manquant ou invalide, devise autre que XOF, montant

@@ -100,6 +100,26 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Atoo.Billing.Api.Domain.EarlyCancellation", b =>
+                {
+                    b.Property<Guid>("ReservationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reservation_id");
+
+                    b.Property<DateTimeOffset>("CancelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at");
+
+                    b.Property<Guid>("EstablishmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("establishment_id");
+
+                    b.HasKey("ReservationId")
+                        .HasName("pk_early_cancellation");
+
+                    b.ToTable("early_cancellation", (string)null);
+                });
+
             modelBuilder.Entity("Atoo.Billing.Api.Domain.EarlyMovement", b =>
                 {
                     b.Property<Guid>("Id")

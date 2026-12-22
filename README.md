@@ -193,6 +193,8 @@ Les tables :
 - `staff_access` : la copie locale des droits du personnel ;
 - `early_movement` : paiements et remboursements arrivés avant la
   confirmation de leur réservation (salle d'attente, vidée à la confirmation) ;
+- `early_cancellation` : réservations annulées avant leur confirmation, sans
+  compte ni argent ;
 - `processed_messages` : les messages déjà traités ;
 - `outbox_events` : les messages à publier, écrits avec le document qu'ils
   annoncent ; gardés une semaine après leur envoi.

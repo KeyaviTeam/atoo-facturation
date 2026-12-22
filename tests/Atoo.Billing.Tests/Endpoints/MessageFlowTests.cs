@@ -129,7 +129,6 @@ public sealed class MessageFlowTests(PostgresFixture database)
     }
 
     [Theory]
-    [InlineData("reservation.cancelled")]
     [InlineData("stay.checked_in")]
     [InlineData("stay.checked_out")]
     [InlineData("stay.extended")]
@@ -139,7 +138,6 @@ public sealed class MessageFlowTests(PostgresFixture database)
         var stay = TestStays.Stay();
         var data = type switch
         {
-            "reservation.cancelled" => TestMessages.Cancelled(stay, 0, 0),
             "stay.checked_in" => TestMessages.CheckedIn(stay),
             "stay.extended" => TestMessages.Extended(stay, addedNights: 1, addedAmount: 50_000, total: 150_000),
             _ => TestMessages.CheckedOut(stay),
@@ -155,6 +153,65 @@ public sealed class MessageFlowTests(PostgresFixture database)
     }
 
     // --- Annulation ----------------------------------------------------
+
+    [Fact]
+    public async Task Une_annulation_avant_toute_confirmation_est_traitee_sans_ouvrir_de_compte()
+    {
+        // Le voyageur renonce avant la réponse de l'hôtel : rien à facturer.
+        using var s = new BillingScenario(database);
+        var stay = TestStays.Stay();
+
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(stay, 0, 0)));
+        // Le même fait republié (nouveau messageId) : rien de plus.
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(stay, 0, 0)));
+
+        Assert.Equal(HttpStatusCode.NotFound, (await s.HotelFolio(reference: stay.Reference)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Une_confirmation_arrivee_apres_l_annulation_ouvre_un_compte_deja_annule()
+    {
+        using var s = new BillingScenario(database);
+        var stay = TestStays.Stay();
+
+        await s.Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(stay, 0, 0));
+        Assert.Equal(MessageOutcome.Processed, await s.Api.PublishAsync("reservation.confirmed", TestMessages.Confirmed(stay)));
+
+        var folio = await (await s.HotelFolio(reference: stay.Reference)).ReadAsync<Atoo.Billing.Api.Endpoints.FolioView>();
+        Assert.Equal((StayStatus.Cancelled, 0L, 0L), (folio.StayStatus, folio.TotalCharges, folio.BalanceDue));
+    }
+
+    [Fact]
+    public async Task Une_annulation_avec_de_l_argent_attend_toujours_le_compte()
+    {
+        using var s = new BillingScenario(database);
+        var announced = TestStays.Stay();
+        var waiting = TestStays.Stay();
+        await s.Api.PublishAsync("payment.succeeded", TestMessages.Succeeded(TestStays.Online(waiting, 20_000)));
+
+        // Montant dans l'annulation, ou paiement déjà reçu : jamais avalé en silence.
+        await Assert.ThrowsAsync<MessageNotReadyException>(() =>
+            s.Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(announced, 30_000, 20_000)));
+        await Assert.ThrowsAsync<MessageNotReadyException>(() =>
+            s.Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(waiting, 0, 0)));
+    }
+
+    [Fact]
+    public async Task Annulation_et_confirmation_en_meme_temps_donnent_toujours_un_compte_annule()
+    {
+        for (var round = 0; round < 5; round++)
+        {
+            using var s = new BillingScenario(database);
+            var stay = TestStays.Stay();
+
+            await Task.WhenAll(
+                s.Api.PublishAsync("reservation.cancelled", TestMessages.Cancelled(stay, 0, 0)),
+                s.Api.PublishAsync("reservation.confirmed", TestMessages.Confirmed(stay)));
+
+            var folio = await (await s.HotelFolio(reference: stay.Reference)).ReadAsync<Atoo.Billing.Api.Endpoints.FolioView>();
+            Assert.Equal((StayStatus.Cancelled, 0L), (folio.StayStatus, folio.BalanceDue));
+        }
+    }
 
     [Fact]
     public async Task Une_annulation_garde_les_frais_et_arrete_les_services()
