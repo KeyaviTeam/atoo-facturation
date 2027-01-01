@@ -25,7 +25,7 @@ public enum SettlementStatus
     /// <summary>L'hôtel dit ne pas avoir reçu l'argent : rien n'est inscrit.</summary>
     NotReceived,
 
-    /// <summary>Annonce remplacée par un autre règlement (le voyageur a payé autrement).</summary>
+    /// <summary>Annonce devenue sans objet (payé autrement, ou séjour annulé sans rien à payer).</summary>
     Withdrawn,
 }
 
@@ -61,7 +61,10 @@ public sealed class Settlement
 
     public SettlementMethod Method { get; private set; }
 
-    /// <summary>Le reste dû au moment de la demande, en FCFA (toujours positif).</summary>
+    /// <summary>
+    /// Le reste dû au moment de la demande, en FCFA (toujours positif). Baisse
+    /// avec lui tant que l'annonce attend (<see cref="FollowBalance"/>).
+    /// </summary>
     public long Amount { get; private set; }
 
     public SettlementStatus Status { get; private set; }
@@ -118,6 +121,24 @@ public sealed class Settlement
         EnsurePending();
         Status = SettlementStatus.Withdrawn;
         DecidedAt = now;
+    }
+
+    /// <summary>
+    /// Le compte a baissé autrement (Wave, encaissement, annulation) : l'annonce
+    /// ne dépasse jamais ce qui reste dû, et tombe quand il ne reste rien. Sinon
+    /// « Reçu » inscrirait une seconde fois une somme déjà payée.
+    /// </summary>
+    public void FollowBalance(long balanceDue, DateTimeOffset now)
+    {
+        EnsurePending();
+        if (balanceDue <= 0)
+        {
+            Withdraw(now);
+        }
+        else
+        {
+            Amount = Math.Min(Amount, balanceDue);
+        }
     }
 
     private void Decide(SettlementStatus outcome, Guid employeeId, DateTimeOffset now)

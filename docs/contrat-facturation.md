@@ -165,7 +165,8 @@ toujours tout le reste dû (`balanceDue`) au moment de la demande.
   `method: MOCK`. Des espèces annoncées en attente sont alors retirées.
 - `CASH` : annonce des espèces remises à la réception. Le compte ne bouge
   pas : `pendingCash` apparaît, jusqu'à la décision de l'hôtel. Annoncer
-  de nouveau renvoie la même annonce.
+  de nouveau renvoie la même annonce. Si le compte baisse autrement (Wave,
+  encaissement, annulation), l'annonce suit le reste dû, et tombe à zéro.
 
 Refus : 409 `NOTHING_DUE` (rien à payer), `FOLIO_CLOSED`, `STAY_CANCELLED` ;
 400 `INVALID_REQUEST` (autre `method`).

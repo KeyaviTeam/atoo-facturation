@@ -184,6 +184,60 @@ public sealed class SettlementFlowTests(PostgresFixture database)
         Assert.Single(await PendingAsync(s));
     }
 
+    // ------------------------------------------------------------ Annoncé, puis payé autrement
+
+    [Fact]
+    public async Task Paye_autrement_les_especes_annoncees_tombent()
+    {
+        using var s = new BillingScenario(database);
+        var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
+
+        await s.OnlinePay(100_000);
+
+        Assert.Empty(await PendingAsync(s));
+        Assert.Null((await s.HotelFolioViewAsync()).PendingCash);
+        // Un « Reçu » parti d'un écran pas encore relu n'inscrit rien.
+        Assert.Equal("SETTLEMENT_ALREADY_DECIDED", await (await Decide(s, cash.Id, received: true)).ProblemCodeAsync());
+        Assert.Equal(0, (await s.HotelFolioViewAsync()).BalanceDue);
+    }
+
+    [Fact]
+    public async Task Paye_en_partie_autrement_l_annonce_descend_au_reste()
+    {
+        using var s = new BillingScenario(database);
+        var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
+
+        await s.CounterPay(40_000);
+
+        Assert.Equal(60_000, Assert.Single(await PendingAsync(s)).Amount);
+        (await Decide(s, cash.Id, received: true)).EnsureSuccessStatusCode();
+        Assert.Equal(0, (await s.HotelFolioViewAsync()).BalanceDue);
+    }
+
+    [Fact]
+    public async Task Un_service_ajoute_ensuite_ne_change_pas_l_annonce()
+    {
+        using var s = new BillingScenario(database);
+        await Settle(s, "CASH");
+        (await s.Charge(15_000)).EnsureSuccessStatusCode();
+
+        await s.CounterPay(5_000);
+
+        // Il reste 110 000, mais le voyageur a annoncé 100 000.
+        Assert.Equal(100_000, Assert.Single(await PendingAsync(s)).Amount);
+    }
+
+    [Fact]
+    public async Task Annule_sans_rien_a_payer_l_annonce_tombe()
+    {
+        using var s = new BillingScenario(database);
+        await Settle(s, "CASH");
+
+        await s.Cancel(paid: 0, refund: 0);
+
+        Assert.Empty(await PendingAsync(s));
+    }
+
     // ------------------------------------------------------------ Barrières
 
     [Fact]

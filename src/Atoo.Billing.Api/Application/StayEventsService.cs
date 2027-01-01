@@ -123,6 +123,7 @@ public sealed partial class StayEventsService(
             LogCancelledAfterInvoice(logger, cancellation.ReservationId);
             throw new InvalidMessageException("Annulation d'un séjour déjà facturé : un avoir est nécessaire.");
         }
+        await UpdateAnnouncedCashAsync(folio, ct);
         await db.SaveChangesAsync(ct);
     }
 
@@ -245,8 +246,17 @@ public sealed partial class StayEventsService(
         }
 
         var entry = record(folio);
+        await UpdateAnnouncedCashAsync(folio, ct);
         await db.SaveChangesAsync(ct);
         metrics.EntryRecorded(entry.Kind);
+    }
+
+    /// <summary>Espèces annoncées et pas encore reçues : elles suivent ce qui reste dû.</summary>
+    private async Task UpdateAnnouncedCashAsync(Folio folio, CancellationToken ct)
+    {
+        var pending = await db.Settlements
+            .SingleOrDefaultAsync(s => s.FolioId == folio.Id && s.Status == SettlementStatus.Pending, ct);
+        pending?.FollowBalance(folio.BalanceDue, clock.GetUtcNow());
     }
 
     /// <summary>
