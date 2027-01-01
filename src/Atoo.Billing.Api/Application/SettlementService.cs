@@ -107,9 +107,16 @@ public sealed class SettlementService(
     /// La réception confirme (l'argent devient une ligne du compte) ou dit ne
     /// rien avoir reçu. Les deux écritures partent ensemble ou pas du tout.
     /// </summary>
+    /// <remarks>
+    /// Le prix du séjour s'encaisse par le service Paiement, comme toute somme
+    /// reçue au comptoir : sinon Hébergement ne saurait pas qu'il est payé, le
+    /// réclamerait encore et refuserait le départ. Seul le reste (les services)
+    /// est inscrit ici, pour qu'aucune somme ne compte deux fois.
+    /// </remarks>
     public Task<SettlementView> DecideAsync(Guid hotelId, Guid employeeId, Guid settlementId, SettlementDecisionBody body, CancellationToken ct)
     {
         var received = body.Received ?? throw new RuleException(RuleCode.InvalidRequest, "received requis (true ou false).");
+        var atCounter = received ? body.CounterAmount ?? 0 : 0;
 
         return ConflictRetry.RunAsync(db, async () =>
         {
@@ -127,10 +134,20 @@ public sealed class SettlementService(
                 return SettlementView.Of(settlement, folio);
             }
 
+            if (atCounter < 0 || atCounter > settlement.Amount)
+            {
+                throw new RuleException(RuleCode.InvalidAmount, "counterAmount doit être compris entre 0 et le montant annoncé.");
+            }
+
             settlement.MarkReceived(employeeId, now);
-            var entry = folio.RecordSettlement(settlement, employeeId, now);
+            var entry = atCounter < settlement.Amount
+                ? folio.RecordSettlement(settlement, employeeId, now, atCounter)
+                : null;
             await db.SaveChangesAsync(ct);
-            metrics.EntryRecorded(entry.Kind);
+            if (entry is not null)
+            {
+                metrics.EntryRecorded(entry.Kind);
+            }
             return SettlementView.Of(settlement, folio);
         });
     }

@@ -197,7 +197,7 @@ de l'hôtel de l'en-tête `X-Establishment-Id`.
 | POST | `hotel/stays/{reference}/adjustments` | `{ "amount": -7000, "reason": "Climatisation en panne" }` | 201 demande (`PENDING`) |
 | POST | `hotel/stays/{reference}/invoice` | `{ "payerName"?: "…", "payerTaxId"?: "…" }` | 201 facture, ou 200 si elle existait |
 | GET | `hotel/settlements` | — | 200 espèces annoncées en attente (200 au plus, les plus anciennes d'abord) |
-| POST | `hotel/settlements/{id}/decision` | `{ "received": true }` | 200 règlement décidé |
+| POST | `hotel/settlements/{id}/decision` | `{ "received": true, "counterAmount"?: 80000 }` | 200 règlement décidé |
 | GET | `hotel/invoices` | — | 200 les 500 dernières factures de l'hôtel (résumé) |
 | GET | `hotel/invoices/{id}` | — | 200 facture complète |
 
@@ -215,6 +215,12 @@ ligne `PAYMENT` « Encaissement à la réception (Espèces) », `channel: COUNTE
 `recordedBy` = l'employé ; `received: false` n'inscrit rien et le voyageur
 peut régler à nouveau. Déjà décidé : 409 `SETTLEMENT_ALREADY_DECIDED` ;
 règlement d'un autre hôtel : 404 `SETTLEMENT_NOT_FOUND`.
+
+`counterAmount` : la part des espèces qui paie le séjour lui-même. Business
+l'encaisse ensuite par le service Paiement, et elle arrive ici par
+`payment.succeeded` : elle n'est donc pas inscrite par cette route, seul le
+reste (les services) l'est. Sans cela, Hébergement ne saurait pas que le séjour
+est payé. Négatif ou supérieur au montant annoncé : 400 `INVALID_AMOUNT`.
 
 **Demande de correction**
 

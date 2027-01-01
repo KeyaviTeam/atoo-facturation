@@ -164,7 +164,12 @@ public sealed record DecisionBody(bool? Approved, string? Note);
 /// <summary><c>method</c> : <c>WAVE</c> (simulé pour l'instant) ou <c>CASH</c>.</summary>
 public sealed record SettlementBody(string? Method);
 
-public sealed record SettlementDecisionBody(bool? Received);
+/// <param name="CounterAmount">
+/// Part des espèces que la réception encaisse par le service Paiement (le
+/// séjour lui-même) : elle arrivera par <c>payment.succeeded</c> et n'est donc
+/// pas inscrite ici. Absente : tout est inscrit ici.
+/// </param>
+public sealed record SettlementDecisionBody(bool? Received, long? CounterAmount = null);
 
 public sealed record InvoiceBody(string? PayerName, string? PayerTaxId);
 

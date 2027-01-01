@@ -293,9 +293,10 @@ public sealed class Folio
     /// (serveur de dev, en attendant un agrégateur de paiement).
     /// </summary>
     /// <remarks>Comme un paiement rapporté, accepté même sur un compte figé : l'argent est arrivé.</remarks>
-    public FolioEntry RecordSettlement(Settlement settlement, Guid? recordedBy, DateTimeOffset now) =>
+    /// <param name="atCounter">Part des espèces encaissée par le service Paiement, qui la rapportera lui-même.</param>
+    public FolioEntry RecordSettlement(Settlement settlement, Guid? recordedBy, DateTimeOffset now, long atCounter = 0) =>
         settlement.Method == SettlementMethod.Cash
-            ? Add(EntryKind.Payment, -settlement.Amount, $"Encaissement à la réception ({BillingRules.LabelOf(CounterMethod.Cash)})",
+            ? Add(EntryKind.Payment, atCounter - settlement.Amount, $"Encaissement à la réception ({BillingRules.LabelOf(CounterMethod.Cash)})",
                 SettlementSource(settlement.Id), PaymentChannel.Counter, BillingRules.CodeOf(CounterMethod.Cash),
                 externalReference: null, recordedBy, now)
             : Add(EntryKind.Payment, -settlement.Amount, $"Paiement en ligne ({SimulatedProvider})",

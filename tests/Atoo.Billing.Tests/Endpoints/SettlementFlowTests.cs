@@ -130,6 +130,60 @@ public sealed class SettlementFlowTests(PostgresFixture database)
         Assert.Equal(0, (await s.HotelFolioViewAsync()).BalanceDue);
     }
 
+    // ------------------------------------------------------------ Part du séjour, encaissée par Paiement
+
+    private static Task<HttpResponseMessage> Receive(BillingScenario s, Guid id, long counterAmount) =>
+        s.Receptionist.PostAsJsonAsync($"{P}/hotel/settlements/{id}/decision", new { received = true, counterAmount });
+
+    [Fact]
+    public async Task La_part_du_sejour_vient_de_Paiement_et_rien_ne_compte_deux_fois()
+    {
+        using var s = new BillingScenario(database);
+        (await s.Charge(15_000)).EnsureSuccessStatusCode();
+        var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
+
+        var decided = await (await Receive(s, cash.Id, counterAmount: 100_000)).ReadAsync<SettlementView>();
+
+        // Seuls les services sont inscrits ; le séjour reste dû tant que Paiement ne l'a pas annoncé.
+        Assert.Equal(SettlementStatus.Received, decided.Status);
+        Assert.Equal(115_000, decided.Amount);
+        Assert.Equal(100_000, decided.BalanceDue);
+
+        await s.CounterPay(100_000);
+
+        var folio = await s.HotelFolioViewAsync();
+        Assert.Equal(0, folio.BalanceDue);
+        Assert.Equal(115_000, folio.TotalPaid);
+        Assert.Equal([-15_000L, -100_000L], folio.Entries.Where(e => e.Kind == EntryKind.Payment).Select(e => e.Amount));
+    }
+
+    [Fact]
+    public async Task Tout_au_comptoir_n_inscrit_aucune_ligne_ici()
+    {
+        using var s = new BillingScenario(database);
+        var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
+
+        (await Receive(s, cash.Id, counterAmount: 100_000)).EnsureSuccessStatusCode();
+
+        Assert.DoesNotContain((await s.HotelFolioViewAsync()).Entries, e => e.Kind == EntryKind.Payment);
+        Assert.Empty(await PendingAsync(s));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(100_001)]
+    public async Task Une_part_impossible_est_refusee_et_l_annonce_reste(long counterAmount)
+    {
+        using var s = new BillingScenario(database);
+        var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
+
+        var response = await Receive(s, cash.Id, counterAmount);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("INVALID_AMOUNT", await response.ProblemCodeAsync());
+        Assert.Single(await PendingAsync(s));
+    }
+
     // ------------------------------------------------------------ Barrières
 
     [Fact]
