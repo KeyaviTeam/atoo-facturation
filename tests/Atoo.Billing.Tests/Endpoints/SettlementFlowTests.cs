@@ -43,22 +43,54 @@ public sealed class SettlementFlowTests(PostgresFixture database)
     }
 
     [Fact]
-    public async Task Le_paiement_en_ligne_simule_regle_tout_et_se_voit_comme_MOCK()
+    public async Task Le_sejour_ne_se_paie_pas_ici_en_ligne_et_rien_n_est_inscrit()
     {
         using var s = new BillingScenario(database, settings: Simulated);
+        await s.OnlinePay(60_000);
+        (await s.Charge(17_000)).EnsureSuccessStatusCode();
+        var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
+
+        var response = await Settle(s, "WAVE");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("STAY_NOT_PAID", await response.ProblemCodeAsync());
+        var folio = await (await s.GuestFolio()).ReadAsync<FolioView>();
+        Assert.Equal(57_000, folio.BalanceDue);
+        // L'appli sait quoi payer, et où.
+        Assert.Equal((40_000, 17_000, true), (folio.StayDue, folio.ServicesDue, folio.ServicesOnline));
+        // Les espèces annoncées restent valables.
+        Assert.Equal(cash.Id, folio.PendingCash!.Id);
+    }
+
+    [Fact]
+    public async Task Sans_simulation_l_appli_sait_que_les_services_ne_se_paient_pas_en_ligne()
+    {
+        using var s = new BillingScenario(database);
+
+        var folio = await (await s.GuestFolio()).ReadAsync<FolioView>();
+
+        Assert.Equal((100_000, 0, false), (folio.StayDue, folio.ServicesDue, folio.ServicesOnline));
+    }
+
+    [Fact]
+    public async Task Le_sejour_paye_les_services_se_reglent_en_ligne_et_se_voient_comme_MOCK()
+    {
+        using var s = new BillingScenario(database, settings: Simulated);
+        (await s.Charge(17_000)).EnsureSuccessStatusCode();
+        await s.OnlinePay(100_000);
 
         var folio = await (await Settle(s, "WAVE")).ReadAsync<FolioView>();
 
         Assert.Equal(0, folio.BalanceDue);
         Assert.Null(folio.PendingCash);
-        var line = Assert.Single(folio.Entries, e => e.Kind == EntryKind.Payment);
-        Assert.Equal(-100_000, line.Amount);
-        Assert.Equal("Paiement en ligne (MOCK)", line.Description);
+        Assert.Equal((0, 0), (folio.StayDue, folio.ServicesDue));
+        var line = Assert.Single(folio.Entries, e => e.Description == "Paiement en ligne (MOCK)");
+        Assert.Equal(-17_000, line.Amount);
         Assert.Equal(PaymentChannel.Online, line.Channel);
         // Rien de plus à payer : un second appui est refusé, sans seconde ligne.
         var again = await Settle(s, "WAVE");
         Assert.Equal("NOTHING_DUE", await again.ProblemCodeAsync());
-        Assert.Single((await s.HotelFolioViewAsync()).Entries, e => e.Kind == EntryKind.Payment);
+        Assert.Equal(2, (await s.HotelFolioViewAsync()).Entries.Count(e => e.Kind == EntryKind.Payment));
     }
 
     // ------------------------------------------------------------ Espèces
@@ -121,6 +153,8 @@ public sealed class SettlementFlowTests(PostgresFixture database)
     public async Task Payer_en_ligne_remplace_les_especes_annoncees()
     {
         using var s = new BillingScenario(database, settings: Simulated);
+        await s.OnlinePay(100_000);
+        (await s.Charge(17_000)).EnsureSuccessStatusCode();
         var cash = (await (await Settle(s, "CASH")).ReadAsync<FolioView>()).PendingCash!;
 
         (await Settle(s, "WAVE")).EnsureSuccessStatusCode();

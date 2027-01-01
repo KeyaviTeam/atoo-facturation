@@ -3,6 +3,7 @@ using Atoo.Billing.Api.Endpoints;
 using Atoo.Billing.Api.Operations;
 using Atoo.Billing.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Atoo.Billing.Api.Application;
 
@@ -28,7 +29,8 @@ public sealed class FolioService(
     BillingDbContext db,
     FolioLoader folios,
     TimeProvider clock,
-    BillingMetrics metrics)
+    BillingMetrics metrics,
+    IOptions<SettlementOptions> settlements)
 {
     public async Task<FolioView> GetAsync(string reference, Requester requester, CancellationToken ct)
     {
@@ -38,7 +40,7 @@ public sealed class FolioService(
             .Where(s => s.FolioId == folio.Id && s.Status == SettlementStatus.Pending)
             .Select(s => new PendingCashView(s.Id, s.Amount, s.CreatedAt))
             .SingleOrDefaultAsync(ct);
-        return FolioView.Of(folio, forHotel: requester.HotelId is not null, pendingCash);
+        return FolioView.Of(folio, forHotel: requester.HotelId is not null, settlements.Value.SimulatedOnlinePayments, pendingCash);
     }
 
     public Task<BalanceView> GetBalanceAsync(string reference, CancellationToken ct) =>

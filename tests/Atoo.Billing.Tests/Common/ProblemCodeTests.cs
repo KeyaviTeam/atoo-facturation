@@ -29,6 +29,7 @@ public sealed class ProblemCodeTests
         { RuleCode.StayCancelled, "STAY_CANCELLED", 409 },
         { RuleCode.SettlementNotFound, "SETTLEMENT_NOT_FOUND", 404 },
         { RuleCode.NothingDue, "NOTHING_DUE", 409 },
+        { RuleCode.StayNotPaid, "STAY_NOT_PAID", 409 },
         { RuleCode.PaymentMethodUnavailable, "PAYMENT_METHOD_UNAVAILABLE", 409 },
         { RuleCode.SettlementAlreadyDecided, "SETTLEMENT_ALREADY_DECIDED", 409 },
     };

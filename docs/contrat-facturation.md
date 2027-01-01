@@ -158,9 +158,15 @@ Jeton `CLIENT`. Le séjour doit être à lui.
 Corps : `{ "method": "WAVE" }` ou `{ "method": "CASH" }`. Le montant est
 toujours tout le reste dû (`balanceDue`) au moment de la demande.
 
+Le reste dû a deux parts : `stayDue` (le séjour) et `servicesDue` (le reste).
+Le séjour se paie en ligne par le service Paiement (solde de la réservation),
+jamais ici : sinon Hébergement le réclamerait encore et refuserait le départ.
+`servicesOnline` dit si les services peuvent se payer en ligne.
+
 - `WAVE` : **simulé** tant qu'aucun agrégateur n'est branché. Accepté
   seulement si le service tourne avec `Billing:SimulatedOnlinePayments=true`
-  (serveur de dev) ; sinon 409 `PAYMENT_METHOD_UNAVAILABLE`. Le reste est
+  (serveur de dev) ; sinon 409 `PAYMENT_METHOD_UNAVAILABLE`. Il faut que le
+  séjour soit payé ; sinon 409 `STAY_NOT_PAID`. Le reste est
   réglé tout de suite par une ligne `PAYMENT` « Paiement en ligne (MOCK) »,
   `method: MOCK`. Des espèces annoncées en attente sont alors retirées.
 - `CASH` : annonce des espèces remises à la réception. Le compte ne bouge
@@ -510,5 +516,6 @@ partout.
 | 409 | `CONCURRENT_UPDATE` | Trop d'écritures simultanées sur le même compte ; réessayer |
 | 409 | `STAY_CANCELLED` | Service rapporté sur un séjour annulé |
 | 409 | `NOTHING_DUE` | Régler alors que rien n'est dû |
+| 409 | `STAY_NOT_PAID` | Payer les services en ligne alors que le séjour n'est pas payé |
 | 409 | `PAYMENT_METHOD_UNAVAILABLE` | Paiement en ligne demandé sans agrégateur (ni simulation) |
 | 409 | `SETTLEMENT_ALREADY_DECIDED` | Espèces déjà confirmées, refusées ou remplacées |

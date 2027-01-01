@@ -48,6 +48,9 @@ public enum RuleCode
 
     /// <summary>Règlement impossible : le reste dû est nul (ou l'hôtel doit de l'argent).</summary>
     NothingDue,
+
+    /// <summary>Le prix du séjour n'est pas payé : il se paie par le service Paiement, avant les services.</summary>
+    StayNotPaid,
     /// <summary>Ce moyen de paiement n'est pas encore ouvert (pas d'agrégateur branché).</summary>
     PaymentMethodUnavailable,
     /// <summary>Le règlement a déjà été confirmé, refusé ou remplacé.</summary>

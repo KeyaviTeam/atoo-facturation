@@ -78,6 +78,7 @@ public sealed partial class ApiExceptionHandler(ILogger<ApiExceptionHandler> log
             or RuleCode.InvoiceAlreadyCancelled
             or RuleCode.IdempotencyConflict
             or RuleCode.NothingDue
+            or RuleCode.StayNotPaid
             or RuleCode.PaymentMethodUnavailable
             or RuleCode.SettlementAlreadyDecided
             or RuleCode.ConcurrentUpdate => StatusCodes.Status409Conflict,

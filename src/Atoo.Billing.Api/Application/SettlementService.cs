@@ -21,8 +21,8 @@ public sealed class SettlementOptions
 }
 
 /// <summary>
-/// « Régler » depuis l'application : le voyageur paie le reste de sa note en
-/// ligne (simulé pour l'instant), ou annonce des espèces que la réception
+/// « Régler » depuis l'application : le voyageur paie ses services en ligne
+/// (simulé pour l'instant) une fois le séjour payé, ou annonce des espèces que la réception
 /// confirme dans Business (Finances › Encaissements).
 /// </summary>
 /// <remarks>
@@ -74,17 +74,23 @@ public sealed class SettlementService(
                     db.Settlements.Add(pending);
                     await db.SaveChangesAsync(ct);
                 }
-                return FolioView.Of(folio, forHotel: false, PendingCashView.Of(pending));
+                return FolioView.Of(folio, forHotel: false, options.Value.SimulatedOnlinePayments, PendingCashView.Of(pending));
             }
 
             // En ligne (simulé) : réglé tout de suite ; une annonce d'espèces devient sans objet.
             var settlement = Settlement.Request(folio, guestId, SettlementMethod.Wave, now);
+            // Le séjour d'abord, par le service Paiement : inscrit ici seulement,
+            // Hébergement ne saurait pas qu'il est payé et refuserait le départ.
+            if (folio.StayShareDue > 0)
+            {
+                throw new RuleException(RuleCode.StayNotPaid, "Payez d'abord le solde de votre séjour : les services se règlent ensuite.");
+            }
             pending?.Withdraw(now);
             db.Settlements.Add(settlement);
             var entry = folio.RecordSettlement(settlement, recordedBy: null, now);
             await db.SaveChangesAsync(ct);
             metrics.EntryRecorded(entry.Kind);
-            return FolioView.Of(folio, forHotel: false, pendingCash: null);
+            return FolioView.Of(folio, forHotel: false, options.Value.SimulatedOnlinePayments);
         });
     }
 

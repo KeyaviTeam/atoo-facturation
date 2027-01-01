@@ -42,15 +42,19 @@ public sealed record FolioView(
     DateOnly StayTo,
     StayStatus StayStatus,
     IReadOnlyList<EntryView> Entries,
-    PendingCashView? PendingCash)
+    PendingCashView? PendingCash,
+    long StayDue,
+    long ServicesDue,
+    bool ServicesOnline)
 {
+    /// <param name="servicesOnline">Les services peuvent se payer en ligne depuis l'appli.</param>
     /// <param name="pendingCash">Espèces annoncées par le voyageur, pas encore confirmées par l'hôtel.</param>
-    public static FolioView Of(Folio folio, bool forHotel, PendingCashView? pendingCash = null) => new(
+    public static FolioView Of(Folio folio, bool forHotel, bool servicesOnline, PendingCashView? pendingCash = null) => new(
         folio.ReservationReference, folio.Status, BillingRules.Currency,
         folio.TotalCharges, folio.TotalPaid, folio.BalanceDue,
         folio.GuestName, folio.StayFrom, folio.StayTo, folio.StayStatus,
         [.. folio.Entries.OrderBy(e => e.Position).Select(e => EntryView.Of(e, forHotel))],
-        pendingCash);
+        pendingCash, folio.StayShareDue, folio.ServicesDue, servicesOnline);
 }
 
 /// <summary>Espèces annoncées dans l'appli : elles ne comptent pas tant que l'hôtel ne les a pas reçues.</summary>

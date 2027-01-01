@@ -120,6 +120,9 @@ public sealed class Folio
     /// </summary>
     public long ServicesDue => Math.Max(0, BalanceDue - StayDue);
 
+    /// <summary>La part du reste dû qui revient au séjour : avec <see cref="ServicesDue"/>, elle fait tout le reste dû.</summary>
+    public long StayShareDue => Math.Max(0, BalanceDue) - ServicesDue;
+
     /// <summary>
     /// Ce qui a été compté en plus du séjour, dans l'ordre du compte, avec ce
     /// qui reste à payer sur chaque ligne. Une somme déjà versée solde les
