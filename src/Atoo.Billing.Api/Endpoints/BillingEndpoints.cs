@@ -112,6 +112,20 @@ public static class BillingEndpoints
             settlements.DecideAsync(CallerIdentity.RequireHotelId(http), CallerIdentity.RequireSubjectId(user), settlementId,
                 RequestGuards.Body(body, "Décision"), ct));
 
+        // Services livrés : ce qui reste à payer par séjour, et leur encaissement à la réception.
+        hotel.MapGet("/services", (ClaimsPrincipal user, HttpContext http, FolioService folios, CancellationToken ct) =>
+            folios.ListServicesAsync(CallerIdentity.RequireHotelId(http), ct));
+
+        hotel.MapPost("/stays/{reference}/services/payments", async (
+            string reference, ServicePaymentBody? body, ClaimsPrincipal user, HttpContext http, FolioService folios, CancellationToken ct) =>
+        {
+            var recorded = await folios.PayServicesAsync(
+                CallerIdentity.RequireHotelId(http), CallerIdentity.RequireSubjectId(user), RequestGuards.ValidReference(reference),
+                RequestGuards.Body(body, "Encaissement"), ct);
+            var view = StayServicesView.Of(recorded.Folio);
+            return recorded.Created ? Results.Created((string?)null, view) : Results.Ok(view);
+        });
+
         hotel.MapGet("/invoices", (ClaimsPrincipal user, HttpContext http, InvoiceService invoices, CancellationToken ct) =>
             invoices.ListForHotelAsync(CallerIdentity.RequireHotelId(http), ct));
 

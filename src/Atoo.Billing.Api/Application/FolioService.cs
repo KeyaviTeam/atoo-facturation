@@ -11,16 +11,16 @@ namespace Atoo.Billing.Api.Application;
 public sealed record RecordedEntry(FolioEntry Entry, Folio Folio, bool Created);
 
 /// <summary>
-/// Les lignes du compte demandées en HTTP : lecture, et services livrés
-/// (rapportés par Services du séjour).
+/// Les lignes du compte demandées en HTTP : lecture, services livrés
+/// (rapportés par Services du séjour), et leur encaissement à la réception.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Paiements (en ligne ou au comptoir), remboursements et étapes du séjour
-/// arrivent par messages RabbitMQ : voir <see cref="StayEventsService"/>.
+/// Paiements du séjour (en ligne ou au comptoir), remboursements et étapes du
+/// séjour arrivent par messages RabbitMQ : voir <see cref="StayEventsService"/>.
 /// </para>
 /// <b>Rien ne compte deux fois.</b> Chaque mouvement porte une origine unique
-/// (ici, l'identifiant du service livré chez Services du séjour). La même
+/// (l'identifiant du service livré, ou celui de l'encaissement). La même
 /// origine envoyée de nouveau renvoie la ligne existante ; envoyée
 /// avec un autre montant, elle est refusée (<c>IDEMPOTENCY_CONFLICT</c>).
 /// </remarks>
@@ -55,6 +55,54 @@ public sealed class FolioService(
             folio => folio.AddServiceCharge(sourceId, body.Description, body.Amount, clock.GetUtcNow()), ct);
     }
 
+    /// <summary>Garde-fou de taille de réponse.</summary>
+    public const int ServicesListLimit = 200;
+
+    /// <summary>Un séjour terminé et réglé reste visible le temps de sa journée, quelle que soit l'heure du départ.</summary>
+    private static readonly TimeSpan SettledKept = TimeSpan.FromDays(1);
+
+    /// <summary>Un départ sans payer les services reste à encaisser pendant ce délai.</summary>
+    private static readonly TimeSpan UnpaidKept = TimeSpan.FromDays(30);
+
+    /// <summary>
+    /// Les services des séjours de l'hôtel : ce qui a été livré, ce qui a été
+    /// payé, ce qui reste. Séjours en cours, et départs récents.
+    /// </summary>
+    public async Task<IReadOnlyList<StayServicesView>> ListServicesAsync(Guid hotelId, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var settledSince = now - SettledKept;
+        var unpaidSince = now - UnpaidKept;
+        var stays = await db.Folios.AsNoTracking().Include(f => f.Entries)
+            .Where(f => f.EstablishmentId == hotelId && f.StayStatus != StayStatus.Cancelled)
+            .Where(f => f.Entries.Any(e => e.Amount > 0 && (e.Kind == EntryKind.Service || e.Kind == EntryKind.Adjustment)))
+            .Where(f => f.CheckedOutAt == null || f.CheckedOutAt >= settledSince
+                || (f.CheckedOutAt >= unpaidSince && f.Entries.Sum(e => e.Amount) > 0))
+            .OrderByDescending(f => f.StayTo)
+            .Take(ServicesListLimit)
+            .ToListAsync(ct);
+        return [.. stays.Select(StayServicesView.Of)];
+    }
+
+    /// <summary>
+    /// La réception encaisse des services. Le prix du séjour n'est jamais
+    /// encaissé ici : voir <see cref="Folio.RecordServicePayment"/>.
+    /// </summary>
+    public async Task<RecordedEntry> PayServicesAsync(
+        Guid hotelId, Guid employeeId, string reference, ServicePaymentBody body, CancellationToken ct)
+    {
+        var paymentId = RequiredId(body.PaymentId, "paymentId");
+        var amount = BillingRules.PositiveAmount(body.Amount);
+        var method = BillingRules.CounterMethodOf(body.Method)
+            ?? throw new RuleException(RuleCode.InvalidRequest, "method doit valoir CASH, CARD, MOBILE_MONEY ou BANK_TRANSFER.");
+        var receipt = BillingRules.NeedsReference(method)
+            ? BillingRules.Required(body.ExternalReference, BillingRules.ExternalReferenceMaxLength, RuleCode.InvalidRequest, "Référence")
+            : BillingRules.Optional(body.ExternalReference, BillingRules.ExternalReferenceMaxLength, "Référence");
+
+        return await RecordOnceAsync(reference, Requester.Hotel(hotelId), Folio.CounterSource(paymentId), EntryKind.Payment, -amount,
+            folio => folio.RecordServicePayment(paymentId, amount, method, receipt, employeeId, clock.GetUtcNow()), ct);
+    }
+
     /// <summary>
     /// Inscrit une ligne une seule fois. Si deux envois identiques arrivent
     /// au même instant, l'index unique de la base refuse le second, qui est
@@ -77,6 +125,7 @@ public sealed class FolioService(
             }
 
             var entry = record(folio);
+            await AnnouncedCash.FollowAsync(db, folio, clock.GetUtcNow(), ct);
             await db.SaveChangesAsync(ct);
             metrics.EntryRecorded(entry.Kind);
             return new RecordedEntry(entry, folio, Created: true);

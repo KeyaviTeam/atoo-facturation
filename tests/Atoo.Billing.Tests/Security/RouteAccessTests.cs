@@ -56,6 +56,8 @@ public sealed class RouteAccessTests(PostgresFixture database)
         new("hôtel facture (émettre)", HttpMethod.Post, $"{P}/hotel/stays/{Ref}/invoice", Collectors),
         new("hôtel espèces annoncées", HttpMethod.Get, $"{P}/hotel/settlements", Collectors),
         new("hôtel espèces reçues", HttpMethod.Post, $"{P}/hotel/settlements/{Id}/decision", Collectors),
+        new("hôtel services à payer", HttpMethod.Get, $"{P}/hotel/services", Collectors),
+        new("hôtel encaisser des services", HttpMethod.Post, $"{P}/hotel/stays/{Ref}/services/payments", Collectors),
         new("hôtel factures (liste)", HttpMethod.Get, $"{P}/hotel/invoices", Collectors),
         new("hôtel facture (lire)", HttpMethod.Get, $"{P}/hotel/invoices/{Id}", Collectors),
         new("gérant corrections en attente", HttpMethod.Get, $"{P}/hotel/adjustments", Managers),

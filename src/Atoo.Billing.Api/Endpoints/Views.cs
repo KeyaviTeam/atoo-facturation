@@ -81,6 +81,33 @@ public sealed record SettlementView(
         settlement.Status, settlement.CreatedAt, settlement.DecidedAt, folio.TotalCharges, folio.TotalPaid, folio.BalanceDue);
 }
 
+/// <summary>
+/// Les services d'un séjour vus par la réception : chaque ligne avec son
+/// reste, ce qui a déjà été reçu pour eux, et le total à encaisser.
+/// Le prix du séjour n'y figure pas : Business le connaît par Hébergement.
+/// </summary>
+public sealed record StayServicesView(
+    string Reference,
+    string GuestName,
+    long Due,
+    IReadOnlyList<ServiceLineView> Lines,
+    IReadOnlyList<ServicePaymentView> Payments)
+{
+    public static StayServicesView Of(Folio folio) => new(
+        folio.ReservationReference, folio.GuestName, folio.ServicesDue,
+        [.. folio.ServiceLines().Select(l => new ServiceLineView(l.Entry.Id, l.Entry.Kind, l.Entry.Description, l.Entry.Amount, l.Due, l.Entry.CreatedAt))],
+        [.. folio.ServicePayments().Select(ServicePaymentView.Of)]);
+}
+
+public sealed record ServiceLineView(Guid Id, EntryKind Kind, string Description, long Amount, long Due, DateTimeOffset CreatedAt);
+
+/// <param name="Amount">Positif : la somme reçue.</param>
+public sealed record ServicePaymentView(Guid Id, long Amount, string? Method, string? ExternalReference, DateTimeOffset PaidAt)
+{
+    public static ServicePaymentView Of(FolioEntry entry) =>
+        new(entry.Id, -entry.Amount, entry.Method, entry.ExternalReference, entry.CreatedAt);
+}
+
 /// <summary>Réponse aux services internes : la ligne inscrite et le compte qui en résulte.</summary>
 public sealed record InternalEntryView(Guid EntryId, string Reference, FolioStatus Status, long TotalCharges, long TotalPaid, long BalanceDue)
 {
@@ -170,6 +197,9 @@ public sealed record SettlementBody(string? Method);
 /// pas inscrite ici. Absente : tout est inscrit ici.
 /// </param>
 public sealed record SettlementDecisionBody(bool? Received, long? CounterAmount = null);
+
+/// <param name="PaymentId">Choisi par l'appli : le même encaissement envoyé deux fois ne compte qu'une fois.</param>
+public sealed record ServicePaymentBody(Guid? PaymentId, long? Amount, string? Method, string? ExternalReference);
 
 public sealed record InvoiceBody(string? PayerName, string? PayerTaxId);
 

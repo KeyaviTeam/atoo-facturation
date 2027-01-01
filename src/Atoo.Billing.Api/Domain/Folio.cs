@@ -107,6 +107,42 @@ public sealed class Folio
     /// <summary>Reste dû. Négatif : l'hôtel doit de l'argent au voyageur.</summary>
     public long BalanceDue => _entries.Sum(e => e.Amount);
 
+    /// <summary>
+    /// Ce qui reste à payer du séjour lui-même, tel que le voit Hébergement :
+    /// son prix, moins ce que le service Paiement a rapporté. Hébergement
+    /// réclame cette somme au départ ; elle s'encaisse donc par Paiement.
+    /// </summary>
+    private long StayDue => Math.Max(0, StayPrice + _entries.Where(e => e.ReportedByPayment).Sum(e => e.Amount));
+
+    /// <summary>
+    /// Ce qui reste à payer en plus du séjour (services livrés, corrections),
+    /// que seul ce compte connaît. Jamais plus que le reste dû du compte.
+    /// </summary>
+    public long ServicesDue => Math.Max(0, BalanceDue - StayDue);
+
+    /// <summary>
+    /// Ce qui a été compté en plus du séjour, dans l'ordre du compte, avec ce
+    /// qui reste à payer sur chaque ligne. Une somme déjà versée solde les
+    /// plus anciennes d'abord : la somme des restes vaut <see cref="ServicesDue"/>.
+    /// </summary>
+    public IReadOnlyList<ServiceLine> ServiceLines()
+    {
+        var lines = _entries.Where(e => e.Kind is EntryKind.Service or EntryKind.Adjustment).OrderBy(e => e.Position).ToList();
+        var settled = Math.Max(0, lines.Where(e => e.Amount > 0).Sum(e => e.Amount) - ServicesDue);
+        var result = new List<ServiceLine>(lines.Count);
+        foreach (var line in lines)
+        {
+            var covered = Math.Min(settled, Math.Max(0, line.Amount));
+            settled -= covered;
+            result.Add(new ServiceLine(line, Math.Max(0, line.Amount - covered)));
+        }
+        return result;
+    }
+
+    /// <summary>L'argent reçu à la réception pour les services : par « Reçu » (espèces annoncées) ou par un encaissement.</summary>
+    public IReadOnlyList<FolioEntry> ServicePayments() =>
+        [.. _entries.Where(e => e.Kind == EntryKind.Payment && e.Channel == PaymentChannel.Counter && !e.ReportedByPayment).OrderBy(e => e.Position)];
+
     /// <summary>Départ enregistré : le voyageur peut obtenir sa facture lui-même.</summary>
     public bool HasDeparted => StayStatus == StayStatus.CheckedOut;
 
@@ -306,6 +342,25 @@ public sealed class Folio
     /// <summary>Le « prestataire » des paiements simulés : il se voit sur la note, on ne le confond pas avec de l'argent réel.</summary>
     public const string SimulatedProvider = "MOCK";
 
+    /// <summary>
+    /// La réception a reçu de l'argent pour les services. Jamais plus que ce
+    /// qui reste dû pour eux : le prix du séjour, lui, s'encaisse par le
+    /// service Paiement, sinon Hébergement le réclamerait encore au départ.
+    /// </summary>
+    public FolioEntry RecordServicePayment(Guid paymentId, long amount, CounterMethod method, string? externalReference, Guid recordedBy, DateTimeOffset now)
+    {
+        if (ServicesDue == 0)
+        {
+            throw new RuleException(RuleCode.NothingDue, "Aucun service n'est à payer sur ce séjour.");
+        }
+        if (amount > ServicesDue)
+        {
+            throw new RuleException(RuleCode.InvalidAmount, $"Il reste {Fcfa(ServicesDue)} à payer pour les services.");
+        }
+        return Add(EntryKind.Payment, -amount, $"Encaissement à la réception ({BillingRules.LabelOf(method)})",
+            CounterSource(paymentId), PaymentChannel.Counter, BillingRules.CodeOf(method), externalReference, recordedBy, now);
+    }
+
     /// <summary>Un remboursement effectué par le service Paiement. Comme un paiement, il dit un fait.</summary>
     public FolioEntry RecordRefund(SentRefund refund, DateTimeOffset now) =>
         Add(EntryKind.Refund, refund.Amount, $"Remboursement ({BillingRules.LabelOf(refund.Method)})",
@@ -354,8 +409,9 @@ public sealed class Folio
     public static string CancellationSource(Guid reservationId) => $"cancellation:{reservationId}";
     public static string ExtensionSource(Guid reservationId, long totalAmount) => $"extension:{reservationId}:{totalAmount}";
     public static string ServiceSource(Guid id) => $"service:{id}";
-    public static string PaymentSource(Guid id) => $"payment:{id}";
-    public static string RefundSource(Guid id) => $"refund:{id}";
+    public static string PaymentSource(Guid id) => $"{FolioEntry.PaymentPrefix}{id}";
+    public static string RefundSource(Guid id) => $"{FolioEntry.RefundPrefix}{id}";
+    public static string CounterSource(Guid id) => $"counter:{id}";
     public static string AdjustmentSource(Guid id) => $"adjustment:{id}";
     public static string SettlementSource(Guid id) => $"settlement:{id}";
 

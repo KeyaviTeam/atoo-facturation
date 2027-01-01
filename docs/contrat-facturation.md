@@ -199,11 +199,13 @@ de l'hôtel de l'en-tête `X-Establishment-Id`.
 | POST | `hotel/stays/{reference}/invoice` | `{ "payerName"?: "…", "payerTaxId"?: "…" }` | 201 facture, ou 200 si elle existait |
 | GET | `hotel/settlements` | — | 200 espèces annoncées en attente (200 au plus, les plus anciennes d'abord) |
 | POST | `hotel/settlements/{id}/decision` | `{ "received": true, "counterAmount"?: 80000 }` | 200 règlement décidé |
+| GET | `hotel/services` | — | 200 services par séjour (200 séjours au plus) |
+| POST | `hotel/stays/{reference}/services/payments` | `{ "paymentId": "…", "amount": 17000, "method": "CASH", "externalReference"?: "…" }` | 201 services du séjour à jour, ou 200 si déjà enregistré |
 | GET | `hotel/invoices` | — | 200 les 500 dernières factures de l'hôtel (résumé) |
 | GET | `hotel/invoices/{id}` | — | 200 facture complète |
 
-**Encaissement au comptoir** : il n'y a plus de route ici. La réception
-encaisse via le service Paiement, qui annonce l'argent reçu par
+**Encaissement du séjour au comptoir** : il n'y a pas de route ici. La réception
+encaisse le prix du séjour via le service Paiement, qui annonce l'argent reçu par
 `payment.succeeded` avec `channel: COUNTER` ; la ligne apparaît alors dans le
 compte. L'ancienne route `POST hotel/stays/{reference}/payments` répond 404.
 
@@ -222,6 +224,33 @@ l'encaisse ensuite par le service Paiement, et elle arrive ici par
 `payment.succeeded` : elle n'est donc pas inscrite par cette route, seul le
 reste (les services) l'est. Sans cela, Hébergement ne saurait pas que le séjour
 est payé. Négatif ou supérieur au montant annoncé : 400 `INVALID_AMOUNT`.
+
+**Services à payer**
+
+Hébergement ne connaît que le prix du séjour. Les services livrés (et les
+corrections approuvées) n'existent que dans ce compte : Business les lit ici et
+les ajoute à ce qu'il réclame au client.
+
+- Chaque séjour : `reference`, `guestName`, `due` (à encaisser pour les
+  services), `lines` (`id`, `kind` = `SERVICE` ou `ADJUSTMENT`, `description`,
+  `amount`, `due`, `createdAt`) et `payments` (`id`, `amount` positif, `method`,
+  `externalReference`, `paidAt`). La somme des `due` des lignes vaut le `due` du
+  séjour ; un paiement partiel solde les lignes les plus anciennes d'abord.
+- `due` ne contient jamais le prix du séjour, et ne dépasse jamais le reste dû
+  du compte.
+- La liste contient les séjours en cours qui ont au moins un service, les départs
+  depuis moins de 24 heures, et les départs non réglés depuis moins de 30 jours.
+  Les séjours annulés n'y sont pas.
+
+**Encaisser des services** inscrit une ligne `PAYMENT`, `channel: COUNTER`,
+`recordedBy` = l'employé. `paymentId` est un UUID choisi par l'appli : le même
+envoi répété rend la même ligne (200), avec un autre montant 409
+`IDEMPOTENCY_CONFLICT`. `externalReference` est obligatoire pour `MOBILE_MONEY`
+et `BANK_TRANSFER`. Plus que le reste des services : 400 `INVALID_AMOUNT`. Rien à
+payer : 409 `NOTHING_DUE`. Des espèces annoncées dans l'appli suivent le reste dû.
+
+Le prix du séjour ne s'encaisse jamais par cette route : Hébergement ne le
+saurait pas et refuserait le départ.
 
 **Demande de correction**
 

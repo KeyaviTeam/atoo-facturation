@@ -23,6 +23,9 @@ public enum EntryKind
     Adjustment,
 }
 
+/// <summary>Un service (ou une correction) du compte, et ce qui reste à payer dessus.</summary>
+public sealed record ServiceLine(FolioEntry Entry, long Due);
+
 /// <summary>Par où l'argent est passé.</summary>
 public enum PaymentChannel
 {
@@ -96,6 +99,13 @@ public sealed class FolioEntry
     public Guid? RecordedBy { get; private set; }
 
     public DateTimeOffset CreatedAt { get; private set; }
+
+    internal const string PaymentPrefix = "payment:";
+    internal const string RefundPrefix = "refund:";
+
+    /// <summary>Argent rapporté par le service Paiement (reçu ou rendu) : Hébergement le connaît aussi.</summary>
+    public bool ReportedByPayment => SourceKey is { } source
+        && (source.StartsWith(PaymentPrefix, StringComparison.Ordinal) || source.StartsWith(RefundPrefix, StringComparison.Ordinal));
 
     /// <summary>Les charges : ce que coûte le séjour, corrections comprises.</summary>
     public bool IsCharge => Kind is EntryKind.Stay or EntryKind.Service or EntryKind.Adjustment;

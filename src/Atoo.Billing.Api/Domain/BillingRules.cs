@@ -97,6 +97,19 @@ public static partial class BillingRules
         _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Moyen de paiement inconnu."),
     };
 
+    /// <summary>Lecture d'un moyen écrit dans le contrat ; <c>null</c> s'il est inconnu.</summary>
+    public static CounterMethod? CounterMethodOf(string? code) => code?.Trim().ToUpperInvariant() switch
+    {
+        "CASH" => CounterMethod.Cash,
+        "CARD" => CounterMethod.Card,
+        "MOBILE_MONEY" => CounterMethod.MobileMoney,
+        "BANK_TRANSFER" => CounterMethod.BankTransfer,
+        _ => null,
+    };
+
+    /// <summary>Mobile money et virement laissent un numéro : sans lui, l'hôtel ne retrouverait pas l'argent.</summary>
+    public static bool NeedsReference(CounterMethod method) => method is CounterMethod.MobileMoney or CounterMethod.BankTransfer;
+
     /// <summary>Longueur maximale d'une adresse e-mail (RFC 5321).</summary>
     public const int EmailMaxLength = 254;
 
