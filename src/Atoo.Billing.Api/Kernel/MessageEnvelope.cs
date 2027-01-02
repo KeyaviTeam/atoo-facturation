@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Atoo.Billing.Api.Messaging;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Message inutilisable tel quel (JSON invalide, champ absent, valeur hors
@@ -11,19 +11,13 @@ namespace Atoo.Billing.Api.Messaging;
 /// <remarks>Le message d'erreur ne contient jamais le contenu du message (données personnelles).</remarks>
 public sealed class InvalidMessageException(string reason, Exception? inner = null) : Exception(reason, inner);
 
-/// <summary>
-/// Le message arrive trop tôt (le compte de sa réservation n'est pas encore
-/// ouvert) : il est remis en file pour être retenté.
-/// </summary>
-public sealed class MessageNotReadyException(string reason) : Exception(reason);
-
 /// <summary>L'enveloppe commune des messages d'Atoo (atoo-contracts, <c>envelope.schema.json</c>).</summary>
 public sealed partial record MessageEnvelope(
     Guid MessageId, string Type, int Version, DateTimeOffset OccurredAt, string Producer, string CorrelationId, JsonElement Data)
 {
     /// <summary>
-    /// Bien plus que le plus gros message attendu (une confirmation fait
-    /// environ 1 Ko) : au-delà, c'est une erreur ou une tentative de saturer
+    /// Bien plus que le plus gros message attendu (environ
+    /// 1 Ko) : au-delà, c'est une erreur ou une tentative de saturer
     /// le service.
     /// </summary>
     public const int MaxBodyBytes = 64 * 1024;
@@ -71,7 +65,7 @@ public sealed partial record MessageEnvelope(
 
         // L'identifiant de trace finit dans les journaux : même règle que
         // l'en-tête X-Trace-Id. Douteux, il est remplacé plutôt que de
-        // bloquer un paiement pour une question de journal.
+        // bloquer un message pour une question de journal.
         var correlation = Read(root, "correlationId", JsonValueKind.String)?.GetString();
         var correlationId = correlation is not null && CorrelationPattern().IsMatch(correlation) ? correlation : Guid.NewGuid().ToString();
 

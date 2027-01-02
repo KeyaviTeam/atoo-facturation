@@ -1,4 +1,4 @@
-namespace Atoo.Billing.Api.Security;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Ajoute à chaque réponse les en-têtes de protection d'une API JSON.
@@ -26,7 +26,7 @@ public sealed class SecurityHeadersMiddleware(RequestDelegate next)
         // L'adresse de l'API (et ses identifiants) ne fuit pas vers d'autres sites.
         headers["Referrer-Policy"] = "no-referrer";
 
-        // Les réponses contiennent des données personnelles (montants, noms, factures) :
+        // Les réponses contiennent des données personnelles (noms, montants, messages) :
         // ni le navigateur ni un proxy intermédiaire ne doivent les garder.
         headers.CacheControl = "no-store";
 

@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 
-namespace Atoo.Billing.Api.Operations;
+namespace Atoo.Kernel;
 
 /// <summary>Ce qui sert à exploiter le service : sondes, limites, métriques.</summary>
 public static class OperationsSetup
@@ -13,11 +13,12 @@ public static class OperationsSetup
     /// <summary>Meters publiés : les nôtres, et ceux qu'ASP.NET Core et .NET fournissent déjà.</summary>
     private static readonly string[] Meters =
     [
-        BillingMetrics.MeterName,
+        ServiceMetrics.MeterName,
         "Microsoft.AspNetCore.Hosting",            // requêtes HTTP : nombre, durée, statut
         "Microsoft.AspNetCore.Server.Kestrel",     // connexions
+        "Microsoft.AspNetCore.Http.Connections",   // connexions temps réel (SignalR)
         "Microsoft.AspNetCore.RateLimiting",       // requêtes refusées pour excès
-        "System.Net.Http",                         // appels sortants (service Réservation)
+        "System.Net.Http",                         // appels sortants (Keycloak, autres services)
     ];
 
     public static IServiceCollection AddOperations(this IServiceCollection services, IConfiguration configuration)
@@ -25,7 +26,7 @@ public static class OperationsSetup
         services.AddHealthChecks()
             .AddCheck<ReadinessCheck>("database", tags: [ReadinessCheck.Tag], timeout: TimeSpan.FromSeconds(3));
 
-        services.AddSingleton<BillingMetrics>();
+        services.AddSingleton<ServiceMetrics>();
         services.AddRequestLimits(configuration);
 
         // L'export n'est activé que si un collecteur est désigné (Grafana,
@@ -34,7 +35,7 @@ public static class OperationsSetup
         if (!string.IsNullOrWhiteSpace(configuration[OtlpEndpointKey]))
         {
             services.AddOpenTelemetry()
-                .ConfigureResource(resource => resource.AddService("atoo-billing"))
+                .ConfigureResource(resource => resource.AddService(ServiceIdentity.TelemetryName))
                 .WithMetrics(metrics => metrics.AddMeter(Meters).AddOtlpExporter());
         }
         return services;

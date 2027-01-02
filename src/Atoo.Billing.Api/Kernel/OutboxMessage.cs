@@ -1,18 +1,18 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
-namespace Atoo.Billing.Api.Persistence;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Un message à publier sur RabbitMQ (règle commune « outbox », guide
 /// RabbitMQ d'atoo-infra). Il est écrit dans la MÊME transaction que le
-/// document qu'il annonce : pas de facture sans annonce, ni d'annonce sans
-/// facture. <see cref="Messaging.OutboxPublisher"/> l'envoie ensuite.
+/// changement qu'il annonce : pas de facture sans annonce, ni d'annonce sans
+/// facture. <see cref="OutboxPublisher"/> l'envoie ensuite.
 /// </summary>
 /// <remarks>
 /// Un message peut partir deux fois (le service s'arrête entre l'envoi et
 /// l'écriture de <see cref="PublishedAt"/>) : les destinataires écartent
-/// les doublons par <c>messageId</c>, comme la facturation le fait elle-même.
+/// les doublons par <c>messageId</c>, comme nos services le font eux-mêmes.
 /// </remarks>
 public sealed class OutboxMessage
 {

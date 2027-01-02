@@ -34,7 +34,7 @@ public sealed class FolioService(
 {
     public async Task<FolioView> GetAsync(string reference, Requester requester, CancellationToken ct)
     {
-        var folio = await ConflictRetry.RunAsync(db, () => folios.LoadAsync(reference, requester, ct));
+        var folio = await ConflictRetry.RunAsync(db, orDuplicate: true, attempt: () => folios.LoadAsync(reference, requester, ct));
         // Les espèces annoncées se montrent avec le compte (« en attente de l'hôtel »), sans y compter.
         var pendingCash = await db.Settlements.AsNoTracking()
             .Where(s => s.FolioId == folio.Id && s.Status == SettlementStatus.Pending)
@@ -44,7 +44,7 @@ public sealed class FolioService(
     }
 
     public Task<BalanceView> GetBalanceAsync(string reference, CancellationToken ct) =>
-        ConflictRetry.RunAsync(db, async () => BalanceView.Of(await folios.LoadAsync(reference, Requester.Service, ct)));
+        ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () => BalanceView.Of(await folios.LoadAsync(reference, Requester.Service, ct)));
 
     /// <summary>Service livré, rapporté par le service Services du séjour.</summary>
     public Task<RecordedEntry> AddChargeAsync(string reference, ChargeBody body, CancellationToken ct)
@@ -113,7 +113,7 @@ public sealed class FolioService(
     private Task<RecordedEntry> RecordOnceAsync(
         string reference, Requester requester, string sourceKey, EntryKind kind, long signedAmount,
         Func<Folio, FolioEntry> record, CancellationToken ct) =>
-        ConflictRetry.RunAsync(db, async () =>
+        ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             var folio = await folios.LoadAsync(reference, requester, ct);
 

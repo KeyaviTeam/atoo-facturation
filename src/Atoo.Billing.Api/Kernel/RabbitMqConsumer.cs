@@ -1,12 +1,11 @@
-using Atoo.Billing.Api.Operations;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
-namespace Atoo.Billing.Api.Messaging;
+namespace Atoo.Kernel;
 
 /// <summary>
-/// Lit les files de la facturation et confie chaque message à
+/// Lit les files du service et confie chaque message à
 /// <see cref="MessageProcessor"/>. Tourne en tâche de fond, à côté de l'API.
 /// </summary>
 /// <remarks>
@@ -24,7 +23,7 @@ namespace Atoo.Billing.Api.Messaging;
 public sealed partial class RabbitMqConsumer(
     IOptions<RabbitMqOptions> options,
     IServiceScopeFactory scopes,
-    BillingMetrics metrics,
+    ServiceMetrics metrics,
     ILogger<RabbitMqConsumer> logger) : BackgroundService
 {
     private static readonly Func<ILogger, string, IDisposable?> TraceScope =
@@ -39,7 +38,7 @@ public sealed partial class RabbitMqConsumer(
             return;
         }
 
-        var factory = settings.CreateFactory("billing-service");
+        var factory = settings.CreateFactory(ServiceIdentity.RabbitMqClient);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -115,9 +114,9 @@ public sealed partial class RabbitMqConsumer(
         }
         catch (Exception error)
         {
-            // Passager (base indisponible, écriture concurrente, compte pas
-            // encore ouvert) : rendu à RabbitMQ, qui le redonnera, et le
-            // mettra en file d'erreur après 5 échecs. Une courte pause avant
+            // Passager (base indisponible, écriture concurrente) : rendu à
+            // RabbitMQ, qui le redonnera, et le mettra en file d'erreur après
+            // 5 échecs. Une courte pause avant
             // de le rendre évite d'user ces 5 essais en une seconde pendant
             // une coupure de la base.
             LogRetried(logger, envelope.Type, envelope.MessageId, error.GetType().Name, error.Message);

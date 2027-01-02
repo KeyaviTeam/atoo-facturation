@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Atoo.Billing.Api.Common;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Le corps d'erreur commun à tous les services d'Atoo et à l'ancien backend
@@ -100,7 +100,7 @@ public static partial class ApiErrors
         // porté par le contexte de la requête) : un ticket de support doit
         // pouvoir être relié à ce qui s'est passé. Les 500 sont déjà
         // journalisées, avec l'exception, par ApiExceptionHandler.
-        var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Atoo.Billing.Api.Errors");
+        var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(ServiceIdentity.ErrorLogCategory);
         if (status < 500 && logger.IsEnabled(LogLevel.Information))
         {
             LogRefused(logger, status, code, http.Request.Path);

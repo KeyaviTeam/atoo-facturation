@@ -1,9 +1,8 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
-using Atoo.Billing.Api.Security;
 using Microsoft.AspNetCore.RateLimiting;
 
-namespace Atoo.Billing.Api.Operations;
+namespace Atoo.Kernel;
 
 /// <summary>Section de configuration <c>Atoo:RateLimit</c>.</summary>
 public sealed class RequestLimitOptions
@@ -11,8 +10,8 @@ public sealed class RequestLimitOptions
     public const string SectionName = "Atoo:RateLimit";
 
     /// <summary>
-    /// Requêtes par minute et par compte, en régime continu. Un écran de
-    /// réception en fait quelques-unes par séjour consulté : 120 laisse une large marge.
+    /// Requêtes par minute et par compte, en régime continu. Un écran en
+    /// fait quelques-unes : 120 laisse une large marge.
     /// </summary>
     public int PermitsPerMinute { get; set; } = 120;
 
@@ -26,7 +25,7 @@ public sealed class RequestLimitOptions
     public int AnonymousPermitsPerMinute { get; set; } = 30;
 
     /// <summary>
-    /// Appels des autres services, par service. Bien
+    /// Appels des autres services d'Atoo, quand le service en accepte. Bien
     /// plus haut : le service Paiement peut rapporter beaucoup de paiements
     /// d'un coup (fin de journée, rattrapage après une panne). Le seau est
     /// celui du service, lu dans son jeton vérifié.
@@ -70,7 +69,7 @@ public static class RequestLimits
 
         // Autres services : un seau par service, lu dans son jeton DÉJÀ
         // vérifié, bien plus grand que celui d'une personne.
-        if (CallerIdentity.ServiceName(http.User) is { } service)
+        if (ServiceIdentity.CallingService(http.User) is { } service)
         {
             return RateLimitPartition.GetTokenBucketLimiter($"service:{service}", _ =>
                 Bucket(options.InternalPermitsPerMinute, options.InternalPermitsPerMinute));

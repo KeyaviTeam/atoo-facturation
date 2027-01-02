@@ -81,7 +81,7 @@ public sealed class InvoiceService(
     {
         BillingRules.Required(body.Reason, BillingRules.ReasonMaxLength, RuleCode.ReasonRequired, "Motif de l'avoir");
 
-        return ConflictRetry.RunAsync(db, async () =>
+        return ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var invoice = await db.Invoices.SingleOrDefaultAsync(i => i.Id == invoiceId && i.EstablishmentId == hotelId, ct)
@@ -112,7 +112,7 @@ public sealed class InvoiceService(
         BillingRules.Optional(body.PayerName, BillingRules.PayerNameMaxLength, "Nom du payeur");
         BillingRules.Optional(body.PayerTaxId, BillingRules.PayerTaxIdMaxLength, "Identifiant fiscal du payeur");
 
-        return ConflictRetry.RunAsync(db, async () =>
+        return ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             var folio = await folios.LoadAsync(reference, requester, ct);
 

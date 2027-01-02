@@ -1,6 +1,6 @@
 using RabbitMQ.Client;
 
-namespace Atoo.Billing.Api.Messaging;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Connexion à RabbitMQ (section <c>RabbitMq</c>). Le mot de passe vient
@@ -16,17 +16,17 @@ public sealed class RabbitMqOptions
     public string Host { get; set; } = string.Empty;
     public int Port { get; set; } = 5672;
     public string VirtualHost { get; set; } = string.Empty;
-    public string UserName { get; set; } = "billing";
+    public string UserName { get; set; } = ServiceIdentity.RabbitMqName;
     public string Password { get; set; } = string.Empty;
 
     /// <summary>Messages non confirmés à la fois, par file (règle commune : entre 10 et 50).</summary>
     public ushort Prefetch { get; set; } = 20;
 
     /// <summary>
-    /// Les files de la facturation, créées par atoo-infra (le service n'en
-    /// déclare aucune). Toutes passent par le même traitement.
+    /// Les files du service, créées par atoo-infra (le service n'en déclare
+    /// aucune). Toutes passent par le même traitement.
     /// </summary>
-    public string[] Queues { get; set; } = ["billing.reservation-events", "billing.payment-events", "billing.catalogue-events"];
+    public string[] Queues { get; set; } = ServiceIdentity.Queues();
 
     /// <summary>Connexion avec reconnexion automatique ; le nom apparaît dans la console de RabbitMQ.</summary>
     internal ConnectionFactory CreateFactory(string clientName) => new()
@@ -40,6 +40,10 @@ public sealed class RabbitMqOptions
         AutomaticRecoveryEnabled = true,
     };
 
+    /// <remarks>
+    /// Seulement des files du service (<c>billing.*</c>, <c>sejour.*</c>…) : une erreur de configuration ne
+    /// doit pas faire lire au service les messages destinés à un autre.
+    /// </remarks>
     internal bool IsValid() =>
         !Enabled
         || (!string.IsNullOrWhiteSpace(Host)
@@ -49,5 +53,5 @@ public sealed class RabbitMqOptions
             && !string.IsNullOrEmpty(Password)
             && Prefetch is >= 10 and <= 50
             && Queues.Length > 0
-            && Queues.All(q => q.StartsWith("billing.", StringComparison.Ordinal)));
+            && Queues.All(q => q.StartsWith(ServiceIdentity.RabbitMqName + ".", StringComparison.Ordinal)));
 }

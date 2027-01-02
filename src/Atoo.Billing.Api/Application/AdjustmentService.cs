@@ -45,7 +45,7 @@ public sealed class AdjustmentService(
         BillingRules.SignedAmount(body.Amount);
         BillingRules.Required(body.Reason, BillingRules.ReasonMaxLength, RuleCode.ReasonRequired, "Motif de la correction");
 
-        return ConflictRetry.RunAsync(db, async () =>
+        return ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             var folio = await folios.LoadAsync(reference, Requester.Hotel(hotelId), ct);
             var adjustment = AdjustmentRequest.Create(folio, body.Amount, body.Reason, employeeId, clock.GetUtcNow());
@@ -64,7 +64,7 @@ public sealed class AdjustmentService(
     {
         var approved = body.Approved ?? throw new RuleException(RuleCode.InvalidRequest, "approved requis (true ou false).");
 
-        return ConflictRetry.RunAsync(db, async () =>
+        return ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             var adjustment = await db.AdjustmentRequests
                 .SingleOrDefaultAsync(a => a.Id == adjustmentId && a.EstablishmentId == hotelId, ct)

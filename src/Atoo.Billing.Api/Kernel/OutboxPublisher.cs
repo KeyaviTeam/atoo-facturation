@@ -1,15 +1,15 @@
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 
-namespace Atoo.Billing.Api.Messaging;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Tâche de fond qui vide l'outbox : toutes les 2 secondes (tout de suite
 /// si un lot était plein), elle confie un lot à <see cref="OutboxDispatcher"/>.
 /// </summary>
 /// <remarks>
-/// <b>Panne de RabbitMQ ou de la base.</b> Les factures continuent d'être
-/// émises : leurs messages attendent dans l'outbox. La tâche refait sa
+/// <b>Panne de RabbitMQ ou de la base.</b> Le service continue de répondre
+/// et d'enregistrer : ses messages attendent dans l'outbox. La tâche refait sa
 /// connexion toutes les 5 secondes et reprend où elle en était.
 /// </remarks>
 public sealed partial class OutboxPublisher(
@@ -30,7 +30,7 @@ public sealed partial class OutboxPublisher(
             return;
         }
 
-        var factory = settings.CreateFactory("billing-service-outbox");
+        var factory = settings.CreateFactory(ServiceIdentity.RabbitMqClient + "-outbox");
         var lastPurge = DateTimeOffset.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {

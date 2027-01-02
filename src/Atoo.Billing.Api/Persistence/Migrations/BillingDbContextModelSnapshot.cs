@@ -676,7 +676,7 @@ namespace Atoo.Billing.Api.Persistence.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Atoo.Billing.Api.Persistence.OutboxMessage", b =>
+            modelBuilder.Entity("Atoo.Kernel.OutboxMessage", b =>
                 {
                     b.Property<Guid>("MessageId")
                         .HasColumnType("uuid")

@@ -58,7 +58,7 @@ public sealed class SettlementService(
             throw new RuleException(RuleCode.PaymentMethodUnavailable, "Le paiement en ligne n'est pas encore disponible.");
         }
 
-        return ConflictRetry.RunAsync(db, async () =>
+        return ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             var folio = await folios.LoadAsync(reference, Requester.Guest(guestId), ct);
             var pending = await db.Settlements
@@ -124,7 +124,7 @@ public sealed class SettlementService(
         var received = body.Received ?? throw new RuleException(RuleCode.InvalidRequest, "received requis (true ou false).");
         var atCounter = received ? body.CounterAmount ?? 0 : 0;
 
-        return ConflictRetry.RunAsync(db, async () =>
+        return ConflictRetry.RunAsync(db, orDuplicate: true, attempt: async () =>
         {
             // Filtré par hôtel : le règlement d'un autre hôtel est « introuvable ».
             var settlement = await db.Settlements

@@ -153,7 +153,7 @@ public sealed class InvoiceFlowTests(PostgresFixture database)
         using var s = WithOwnHotel(database);
         await IssuedAsync(s);
 
-        await Assert.ThrowsAsync<Atoo.Billing.Api.Messaging.InvalidMessageException>(() => s.Cancel(paid: 100_000, refund: 100_000));
+        await Assert.ThrowsAsync<InvalidMessageException>(() => s.Cancel(paid: 100_000, refund: 100_000));
         Assert.Equal(StayStatus.Confirmed, (await s.HotelFolioViewAsync()).StayStatus);
     }
 

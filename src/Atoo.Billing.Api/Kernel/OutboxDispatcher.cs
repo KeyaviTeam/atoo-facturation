@@ -1,12 +1,10 @@
 using System.Runtime.ExceptionServices;
 using System.Text;
-using Atoo.Billing.Api.Operations;
-using Atoo.Billing.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 
-namespace Atoo.Billing.Api.Messaging;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// Envoie un lot de messages de l'outbox sur un canal RabbitMQ à
@@ -27,9 +25,9 @@ namespace Atoo.Billing.Api.Messaging;
 /// </para>
 /// </remarks>
 public sealed partial class OutboxDispatcher(
-    BillingDbContext db,
+    ServiceDbContext db,
     TimeProvider clock,
-    BillingMetrics metrics,
+    ServiceMetrics metrics,
     ILogger<OutboxDispatcher> logger)
 {
     public const int BatchSize = 20;

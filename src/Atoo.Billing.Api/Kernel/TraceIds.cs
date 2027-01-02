@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Atoo.Billing.Api.Common;
+namespace Atoo.Kernel;
 
 /// <summary>
 /// L'identifiant de trace d'une requête (règle commune R7) : repris de
